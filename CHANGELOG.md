@@ -66,6 +66,7 @@
 - A `-c` or `collections` name that is not registered is now an error that names it and lists the registered collections, instead of "No results". `rqmd query`, `search` and `vsearch` and the MCP `query`, `search` and `multi_get` tools check it before any refresh or model load; a registered collection with no matching documents still answers "No results".
 
 ### Fixed
+- The MCP `query` tool no longer starts a second download of the models while the startup download is still running: the first `query` now waits for it, and downloads on its own only when the startup download failed. Setting `RQMD_NO_MODEL_PREFETCH=1` still skips the startup download. Closes #305.
 - Ctrl-C at a macOS terminal now prints `rqmd: interrupted by SIGINT` without naming the terminal
   emulator. macOS reports the process that wrote the key to the terminal as the sender; that
   process owns the pty and has no controlling terminal itself, so a SIGINT whose sender has none
