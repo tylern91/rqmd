@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # pre-push hook: blocks v* tag pushes unless the crate version and CHANGELOG
-# are consistent. Install via: skills/release/scripts/install-hooks.sh
+# are consistent. No script installs it: copy or symlink it to
+# "$(git rev-parse --git-path hooks)/pre-push" and make it executable.
 set -euo pipefail
 
 while read -r local_ref local_sha remote_ref remote_sha; do
@@ -12,9 +13,15 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   TAG="${local_ref#refs/tags/}"
   VERSION="${TAG#v}"
 
-  # 1. Check that all crate versions match the tag
+  # 1. Check that all crate versions match the tag. A crate with
+  # `version.workspace = true` inherits the [workspace.package] version.
+  WS_VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "//;s/"//')
   for f in crates/*/Cargo.toml; do
-    CRATE_VERSION=$(grep '^version = ' "$f" | head -1 | sed 's/version = "//;s/"//')
+    if grep -qE '^version\.workspace[[:space:]]*=[[:space:]]*true' "$f"; then
+      CRATE_VERSION="$WS_VERSION"
+    else
+      CRATE_VERSION=$(grep -m1 '^version = ' "$f" | sed 's/version = "//;s/"//')
+    fi
     if [[ "$CRATE_VERSION" != "$VERSION" ]]; then
       echo "ERROR: $f version '$CRATE_VERSION' does not match tag '$TAG'" >&2
       exit 1
@@ -22,7 +29,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   done
 
   # 2. Check that CHANGELOG.md has a [X.Y.Z] entry
-  if ! grep -qE "^\#\# \[$VERSION\]" CHANGELOG.md; then
+  VERSION_RE="${VERSION//./\\.}"
+  if ! grep -qE "^## \[$VERSION_RE\]" CHANGELOG.md; then
     echo "ERROR: CHANGELOG.md has no '## [$VERSION]' entry" >&2
     exit 1
   fi

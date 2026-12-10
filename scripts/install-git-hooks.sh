@@ -14,14 +14,15 @@
 set -Eeuo pipefail
 
 root="${1:-.}"
-hook_dir="${root}/.git/hooks"
+# --git-path resolves linked worktrees (where .git is a file) and core.hooksPath.
+hook_dir="$(git -C "$root" rev-parse --path-format=absolute --git-path hooks 2>/dev/null)" || {
+  printf 'install-git-hooks: %s is not inside a git repo\n' "$root" >&2
+  exit 1
+}
 hook="${hook_dir}/post-merge"
 marker="# install-git-hooks.sh: clean-target chain"
 
-if [[ ! -d "$hook_dir" ]]; then
-  printf 'install-git-hooks: %s not found — not a git repo root?\n' "$hook_dir" >&2
-  exit 1
-fi
+mkdir -p "$hook_dir"
 
 if [[ -f "$hook" ]] && grep -qF "$marker" "$hook"; then
   printf 'install-git-hooks: post-merge hook already installed — nothing to do\n'

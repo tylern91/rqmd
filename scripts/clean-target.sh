@@ -26,10 +26,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --days)
       days="${2:?--days requires a value}"
+      if [[ ! "$days" =~ ^[1-9][0-9]*$ ]]; then
+        printf 'clean-target: --days needs a positive integer, got %s\n' "$days" >&2
+        exit 2
+      fi
       shift 2
       ;;
     --grace-hours)
       grace_hours="${2:?--grace-hours requires a value}"
+      if [[ ! "$grace_hours" =~ ^[0-9]+$ ]]; then
+        printf 'clean-target: --grace-hours needs a non-negative integer, got %s\n' "$grace_hours" >&2
+        exit 2
+      fi
       shift 2
       ;;
     --no-hash-sweep)
@@ -50,18 +58,29 @@ if [[ ! -d "$target_dir" ]]; then
   exit 0
 fi
 
-# target/debug/incremental/ is pure rebuild state (never a build input) and
-# the single largest contributor, so prune it first and most aggressively.
-prune_dirs=("${target_dir}/debug/incremental" "$target_dir")
+# <profile>/incremental/ is pure rebuild state (never a build input) and the
+# largest contributor. Only its entries are swept: a profile dir itself
+# (debug, release, dist) carries the warm build state and must survive even
+# when its own mtime is old.
+prune_dirs=()
+for d in "${target_dir}"/*/incremental; do
+  [[ -d "$d" ]] && prune_dirs+=("$d")
+done
 
 total_bytes=0
 candidates=()
+
+found_file="$(mktemp)"
+trap 'rm -f "$found_file"' EXIT
+if [[ ${#prune_dirs[@]} -gt 0 ]]; then
+  find "${prune_dirs[@]}" -mindepth 1 -maxdepth 1 -mtime "+${days}" -print0 | sort -zu > "$found_file"
+fi
 
 while IFS= read -r -d '' entry; do
   candidates+=("$entry")
   size="$(du -sk "$entry" 2>/dev/null | cut -f1)"
   total_bytes=$(( total_bytes + size * 1024 ))
-done < <(find "${prune_dirs[@]}" -mindepth 1 -maxdepth 1 -mtime "+${days}" -print0 2>/dev/null | sort -zu)
+done < "$found_file"
 
 if [[ ${#candidates[@]} -eq 0 ]]; then
   printf 'clean-target: nothing older than %s day(s) under %s\n' "$days" "$target_dir"
