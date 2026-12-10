@@ -354,7 +354,7 @@ impl RqmdServer {
     fn check_collections(&self, cols: Option<&[String]>) -> Result<(), String> {
         let store = self
             .fts()
-            .map_err(|e| format!("Error opening store: {e:#}"))?;
+            .map_err(|e| client_error("Error opening store", &e))?;
         store.check_collections(cols).map_err(|e| format!("{e:#}"))
     }
 
@@ -572,7 +572,7 @@ impl RqmdServer {
         let refresh_note = self.refresh_note(p.refresh, cols);
         let mut store = self
             .ml()
-            .map_err(|e| format!("Error loading inference backend: {e:#}"))?;
+            .map_err(|e| client_error("Error loading inference backend", &e))?;
         let outcome = store
             .hybrid_query_outcome_with(
                 &p.query,
@@ -588,7 +588,7 @@ impl RqmdServer {
                     ..search_options(p.per_file)
                 },
             )
-            .map_err(|e| format!("Error running query: {e:#}"))?;
+            .map_err(|e| client_error("Error running query", &e))?;
         let (page, has_more) = page_of(outcome.results, offset, limit);
         let text = with_rerank_note(
             format_results(&page, &p.query, offset, has_more),
@@ -611,7 +611,7 @@ impl RqmdServer {
         let refresh_note = self.refresh_note(p.refresh, cols);
         let store = self
             .fts()
-            .map_err(|e| format!("Error opening store: {e:#}"))?;
+            .map_err(|e| client_error("Error opening store", &e))?;
         let results = store
             .search_fts_multi_with(
                 &p.query,
@@ -622,7 +622,7 @@ impl RqmdServer {
                     ..search_options(p.per_file)
                 },
             )
-            .map_err(|e| format!("Error running search: {e:#}"))?;
+            .map_err(|e| client_error("Error running search", &e))?;
         let (page, has_more) = page_of(results, offset, limit);
         let text = format_results(&page, &p.query, offset, has_more);
         let text = match recency {
@@ -637,7 +637,7 @@ impl RqmdServer {
         self.existing_index()?;
         let store = self
             .fts()
-            .map_err(|e| format!("Error opening store: {e:#}"))?;
+            .map_err(|e| client_error("Error opening store", &e))?;
         get_document(&store, &lookup, from_line, max_lines)
     }
 
@@ -646,7 +646,7 @@ impl RqmdServer {
         self.check_collections(p.collections.as_deref())?;
         let store = self
             .fts()
-            .map_err(|e| format!("Error opening store: {e:#}"))?;
+            .map_err(|e| client_error("Error opening store", &e))?;
         multi_get_documents(&store, &p.pattern, p.collections.as_deref(), p.max_lines)
     }
 
@@ -657,8 +657,8 @@ impl RqmdServer {
         }
         let store = self
             .fts()
-            .map_err(|e| format!("Error opening store: {e:#}"))?;
-        Ok(build_status(&store))
+            .map_err(|e| client_error("Error opening store", &e))?;
+        build_status(&store)
     }
 }
 
@@ -804,6 +804,29 @@ fn parse_file_spec(
     (lookup, fl, ml)
 }
 
+/// What a client is told about a failure: the category only. The full error
+/// chain can name absolute paths (SQLite, Tantivy, the model cache), which an
+/// MCP reply never discloses, so it goes to stderr for the operator.
+fn client_error(what: &str, e: &anyhow::Error) -> String {
+    eprintln!("[rqmd-mcp] {what}: {e:#}");
+    // A deadline error names only the stage and the limit, which the client
+    // needs in order to retry with a longer timeout.
+    match e.downcast_ref::<rqmd_core::deadline::TimedOut>() {
+        Some(timed_out) => format!("{what}: {timed_out}"),
+        None => format!("{what}; see the server log for details"),
+    }
+}
+
+/// The stored text of a document, or an error when it cannot be read or its
+/// content row is gone, so a failed read never looks like an empty document.
+fn document_body(store: &Store, doc_id: i64) -> Result<String, String> {
+    match db::get_document_raw(&store.db, doc_id) {
+        Ok(Some(body)) => Ok(body),
+        Ok(None) => Err("Error reading document: content is missing".to_string()),
+        Err(e) => Err(client_error("Error reading document", &e)),
+    }
+}
+
 fn get_document(
     store: &Store,
     lookup: &str,
@@ -824,12 +847,10 @@ fn get_document(
     let doc = match result {
         Ok(Some(d)) => d,
         Ok(None) => return Err(format!("Document not found: {lookup}")),
-        Err(e) => return Err(format!("DB error: {e:#}")),
+        Err(e) => return Err(client_error("Error reading document", &e)),
     };
 
-    let body = db::get_document_raw(&store.db, doc.id)
-        .unwrap_or_default()
-        .unwrap_or_default();
+    let body = document_body(store, doc.id)?;
 
     let window = cap_body(&body, from_line, max_lines, MAX_DOC_BYTES);
     let mut text: String = window
@@ -934,7 +955,7 @@ fn multi_get_documents(
     max_lines: Option<usize>,
 ) -> Result<String, String> {
     let report = resolve::resolve_multi_get_report(&store.db, collections, pattern)
-        .map_err(|e| format!("DB error: {e:#}"))?;
+        .map_err(|e| client_error("Error reading documents", &e))?;
     let notes = multi_get_report_notes(&report);
     let (docs, total, truncated) = cap_multi_get_docs(report.documents, MULTI_GET_MAX_DOCS);
 
@@ -947,9 +968,20 @@ fn multi_get_documents(
             break;
         }
         let filepath = format!("{}/{}", doc.collection, doc.path);
-        let body = db::get_document_raw(&store.db, doc.id)
-            .unwrap_or_default()
-            .unwrap_or_default();
+        let body = match document_body(store, doc.id) {
+            Ok(body) => body,
+            Err(msg) => {
+                if count > 0 {
+                    out.push_str("\n────────────────────────\n\n");
+                }
+                out.push_str(&format!(
+                    "# {}\n── rqmd://{filepath} ──\n\n[{msg}]\n",
+                    doc.title
+                ));
+                count += 1;
+                continue;
+            }
+        };
         let window = cap_body(&body, None, max_lines, MAX_DOC_BYTES.min(budget));
         budget = budget.saturating_sub(window.bytes());
         let mut text = window.lines.join("\n");
@@ -1026,17 +1058,19 @@ fn multi_get_report_notes(report: &resolve::MultiGetReport) -> String {
     out
 }
 
-fn build_status(store: &Store) -> String {
+fn build_status(store: &Store) -> Result<String, String> {
+    const WHAT: &str = "Error reading index status";
+    let fail = |e: anyhow::Error| client_error(WHAT, &e);
     let total_docs: i64 = store
         .db
         .query_row("SELECT COUNT(*) FROM documents WHERE active=1", [], |r| {
             r.get(0)
         })
-        .unwrap_or(0);
+        .map_err(|e| fail(e.into()))?;
     let total_vecs: i64 = store
         .db
         .query_row("SELECT COUNT(*) FROM content_vectors", [], |r| r.get(0))
-        .unwrap_or(0);
+        .map_err(|e| fail(e.into()))?;
 
     // Counted for the backend this server is configured with, so a client that
     // reads it knows the number can differ from a CLI run under another backend.
@@ -1045,7 +1079,7 @@ fn build_status(store: &Store) -> String {
         &core_store::expected_fingerprint(),
         &core_store::expected_ast_fingerprints(),
     )
-    .unwrap_or(0);
+    .map_err(fail)?;
     let backend = format!("{:?}", BackendKind::from_env()).to_ascii_lowercase();
 
     let mut out = format!(
@@ -1053,20 +1087,18 @@ fn build_status(store: &Store) -> String {
          Pending embed: {pending} (backend: {backend})\n\n"
     );
 
-    let cols = db::list_collections(&store.db).unwrap_or_default();
+    let cols = db::list_collections(&store.db).map_err(fail)?;
     if cols.is_empty() {
         out.push_str("  No collections.\n");
     } else {
         out.push_str(&format!("  {:<28}  {:>6}\n", "COLLECTION", "DOCS"));
         out.push_str(&format!("  {}\n", "─".repeat(36)));
         for col in &cols {
-            let count = db::collection_doc_stats(&store.db, &col.name)
-                .map(|(n, _)| n)
-                .unwrap_or(0);
+            let (count, _) = db::collection_doc_stats(&store.db, &col.name).map_err(fail)?;
             out.push_str(&format!("  {:<28}  {:>6}\n", col.name, count));
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1567,7 +1599,7 @@ mod tests {
             .unwrap();
         }
         let store = server.fts().expect("fts store");
-        let out = build_status(&store);
+        let out = build_status(&store).expect("status");
         assert!(out.contains("col"), "collection name still reported: {out}");
         assert!(
             !out.contains("secret-project-dir"),
@@ -1596,7 +1628,7 @@ mod tests {
     fn status_reports_documents_pending_embedding() {
         let (_dir, server) = test_server_with_doc();
         let store = server.fts().expect("fts store");
-        let out = build_status(&store);
+        let out = build_status(&store).expect("status");
         assert!(
             out.contains("Pending embed: 1 (backend: "),
             "pending count missing: {out}"
@@ -1625,8 +1657,104 @@ mod tests {
             "2024-01-01T00:00:00Z",
         )
         .expect("vector meta");
-        let out = build_status(&store);
+        let out = build_status(&store).expect("status");
         assert!(out.contains("Pending embed: 0 "), "got: {out}");
+    }
+
+    #[test]
+    fn client_error_names_no_path() {
+        let err = anyhow::anyhow!("unable to open /Users/someone/.cache/rqmd/index.sqlite")
+            .context("open store");
+        let msg = client_error("Error opening store", &err);
+        assert!(msg.starts_with("Error opening store"), "got: {msg}");
+        assert!(!msg.contains('/'), "path leaked: {msg}");
+        assert!(!msg.contains("someone"), "path leaked: {msg}");
+    }
+
+    #[test]
+    fn client_error_keeps_a_deadline_message_readable() {
+        let err = anyhow::Error::new(rqmd_core::deadline::TimedOut {
+            stage: "rerank",
+            limit: std::time::Duration::from_secs(30),
+        })
+        .context("running query");
+        let msg = client_error("Error running query", &err);
+        assert_eq!(
+            msg,
+            "Error running query: timed out after 30s before rerank"
+        );
+    }
+
+    #[test]
+    fn status_is_an_error_not_zeros_when_a_query_fails() {
+        let (_dir, server) = test_server_with_doc();
+        let store = server.fts().expect("fts store");
+        store
+            .db
+            .execute_batch("DROP TABLE content_vectors")
+            .expect("drop table");
+        let err = build_status(&store).unwrap_err();
+        assert!(err.starts_with("Error reading index status"), "got: {err}");
+        assert!(!err.contains("content_vectors"), "got: {err}");
+    }
+
+    #[test]
+    fn document_body_errors_on_missing_row_and_on_db_failure() {
+        let (_dir, server) = test_server_with_doc();
+        let store = server.fts().expect("fts store");
+        let missing = document_body(&store, i64::MAX).unwrap_err();
+        assert!(missing.contains("content is missing"), "got: {missing}");
+
+        store
+            .db
+            .execute_batch("ALTER TABLE documents RENAME TO documents_gone")
+            .expect("rename table");
+        let failed = document_body(&store, 1).unwrap_err();
+        assert!(
+            failed.starts_with("Error reading document"),
+            "got: {failed}"
+        );
+        assert!(!failed.contains("documents_gone"), "got: {failed}");
+    }
+
+    #[test]
+    fn multi_get_reports_an_unreadable_document_and_returns_the_rest() {
+        let (_dir, server) = test_server_with_doc();
+        index_numbered_doc(&server, "other.md", "kept body\n");
+        let store = server.fts().expect("fts store");
+        // A NULL raw makes the read of that one document fail.
+        store
+            .db
+            .execute_batch(
+                "ALTER TABLE documents RENAME TO documents_real;
+                 CREATE VIEW documents AS SELECT id, collection, path, title, hash,
+                   created_at, modified_at, active,
+                   CASE WHEN path = 'doc1.md' THEN NULL ELSE raw END AS raw
+                 FROM documents_real;",
+            )
+            .expect("view");
+        let text = multi_get_documents(&store, "col/doc1.md, col/other.md", None, None).unwrap();
+        assert!(text.contains("rqmd://col/doc1.md"), "got: {text}");
+        assert!(text.contains("[Error reading document"), "got: {text}");
+        assert!(!text.contains("hello world"), "got: {text}");
+        assert!(text.contains("kept body"), "got: {text}");
+    }
+
+    #[test]
+    fn get_document_reports_a_failed_read_not_an_empty_body() {
+        let (_dir, server) = test_server_with_doc();
+        let store = server.fts().expect("fts store");
+        store
+            .db
+            .execute_batch(
+                "ALTER TABLE documents RENAME TO documents_real;
+                 CREATE VIEW documents AS SELECT id, collection, path, title, hash,
+                   created_at, modified_at, active, NULL AS raw
+                 FROM documents_real;",
+            )
+            .expect("view");
+        let err = get_document(&store, "col/doc1.md", None, None).unwrap_err();
+        assert!(err.starts_with("Error reading document"), "got: {err}");
     }
 
     fn pool_server(readers: usize) -> (tempfile::TempDir, RqmdServer) {
