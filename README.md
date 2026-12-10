@@ -2,7 +2,7 @@
 
 Rust-based mini CLI search engine for your docs, knowledge bases, meeting notes, whatever. Tracking current SOTA approaches while being all local.
 
-Hybrid local document search in a single static binary. No Node. No Bun. No native-module rebuild per platform. Build once, run anywhere.
+Hybrid local document search in a single binary. No Node. No Bun. No native-module rebuild per platform. Build once, run anywhere.
 
 Built on the search pipeline and ideas of **[tobi/qmd](https://github.com/tobi/qmd)**. Coming from qmd? See [Migrating from qmd](docs/MIGRATING.md).
 
@@ -67,7 +67,7 @@ brew tap tylern91/rqmd
 brew trust tylern91/rqmd  # required on Homebrew ≥4.5
 brew install rqmd
 
-# cargo (source build, cross-platform — requires Rust ≥1.78, cmake ≥3.14)
+# cargo (source build, cross-platform — requires Rust ≥1.99, cmake ≥3.14)
 cargo install --git https://github.com/tylern91/rqmd --locked rqmd-cli
 ```
 
