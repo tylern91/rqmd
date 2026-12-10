@@ -18,14 +18,27 @@ BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
 # Build (cargo's fingerprint makes this a no-op when nothing changed)
 cargo build --profile "$PROFILE" -p rqmd-cli "$@"
 
-# Locate the output; 'dev' profile writes to target/debug, everything else to target/<profile>
+# Ask cargo for the target directory so CARGO_TARGET_DIR, build.target-dir and
+# the caller's cwd are all honoured.
+metadata="$(cargo metadata --format-version 1 --no-deps)"
+if [[ ! "$metadata" =~ \"target_directory\":\"([^\"]+)\" ]]; then
+  echo "install.sh: could not read target_directory from cargo metadata" >&2
+  exit 1
+fi
+TARGET_DIR="${BASH_REMATCH[1]}"
+
+# 'dev' profile writes to debug/, everything else to <profile>/
 if [[ "$PROFILE" == "dev" ]]; then
-  OUT_DIR="target/debug"
+  OUT_DIR="$TARGET_DIR/debug"
 else
-  OUT_DIR="target/$PROFILE"
+  OUT_DIR="$TARGET_DIR/$PROFILE"
 fi
 
-# Atomic copy: install(1) writes to a temp file then renames, safe to replace a running binary
-install -m 0755 "$OUT_DIR/rqmd" "$BIN_DIR/rqmd"
+# install(1) does not promise an atomic replace on every platform, so copy to a
+# temp file in the destination directory and rename it over the old binary.
+tmp_bin="$(mktemp "$BIN_DIR/.rqmd.XXXXXX")"
+trap 'rm -f "$tmp_bin"' EXIT
+install -m 0755 "$OUT_DIR/rqmd" "$tmp_bin"
+mv -f "$tmp_bin" "$BIN_DIR/rqmd"
 
 echo "installed rqmd → $BIN_DIR/rqmd ($("$BIN_DIR/rqmd" --version 2>/dev/null || echo 'version unknown'))"

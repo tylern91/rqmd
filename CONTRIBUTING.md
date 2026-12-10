@@ -86,10 +86,10 @@ Run the exact commands CI runs, before you push:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build --workspace
-cargo test --workspace --lib
-cargo run --bin rqmd -- eval --mode bm25
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --workspace --locked
+cargo test --workspace --locked -- --skip 'index_rebuild::'
+cargo run --locked --bin rqmd -- eval --mode bm25
 ```
 
 **Every PR reports `ci-complete`.** `rust.yml` has no `paths:` filter. Its
@@ -102,8 +102,7 @@ everything. A weekly (and manually dispatched) run also executes the full suite
 on macOS, including the model-download test that the per-PR jobs skip.
 `lock-soak.yml` runs only when a PR changes `Cargo.lock` or the soak script (see
 "Dependency updates"). `msrv-track.yml` runs on a weekly schedule, and on a PR only to self-test
-its script, when the PR changes the script or a file it edits (see "MSRV policy"). `security.yml` (Trivy) runs on every PR regardless; only a **CRITICAL** vulnerability with a known fix blocks the
-merge, HIGH severity is recorded to the Security tab but doesn't block.
+its script, when the PR changes the script or a file it edits (see "MSRV policy"). `security.yml` runs on every PR regardless: its Trivy job fails only on a **CRITICAL** vulnerability with a known fix (HIGH severity is recorded to the Security tab but doesn't fail it), and its `cargo-audit` job fails on any unpatched RustSec advisory not listed in `.cargo/audit.toml`, whatever its severity.
 
 ## Acceptance-test tier
 

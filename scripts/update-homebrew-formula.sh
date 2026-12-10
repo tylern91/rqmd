@@ -46,7 +46,13 @@ fetch_sha256() {
   local url="${BASE_URL}/${sha_file}"
   echo "Fetching ${sha_file} …" >&2
   # The .sha256 file contains "<hash>  <filename>" — extract just the hash.
-  curl -fsSL "$url" | awk '{print $1}'
+  local sha
+  sha="$(curl -fsSL "$url" | awk '{print $1}')"
+  if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Invalid sha256 in ${sha_file}: '${sha}'" >&2
+    exit 1
+  fi
+  printf '%s\n' "$sha"
 }
 
 SHA256_MACOS_ARM64="$(fetch_sha256 aarch64-apple-darwin)"

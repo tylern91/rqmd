@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Added
-- `rqmd query --json` and the MCP `query` tool now return the raw reranker score of each hit as
+- `rqmd query --format json` and the MCP `query` tool now return the raw reranker score of each hit as
   `rerank_score`, beside the blended `score`. It is `null` in JSON (and left out of the MCP text)
   when reranking was skipped or failed, and for `search` and `vsearch`. Result order and the
   blended `score` are unchanged.

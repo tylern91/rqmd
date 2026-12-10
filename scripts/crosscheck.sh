@@ -21,10 +21,9 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-RUST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CORPUS_DIR="${RUST_ROOT}/rqmd-cli/eval-docs"
-RUST_BIN="${RUST_ROOT}/../target/dist/rqmd"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CORPUS_DIR="${REPO_ROOT}/crates/rqmd-cli/eval-docs"
+RUST_BIN="${REPO_ROOT}/target/dist/rqmd"
 TS_BIN="qmd"
 
 TOP_K="${1:-5}"

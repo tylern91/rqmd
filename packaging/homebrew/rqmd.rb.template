@@ -11,7 +11,7 @@
 #   brew tap tylern91/rqmd
 #   brew install rqmd
 class Rqmd < Formula
-  desc "Hybrid local document search in a single static binary"
+  desc "Hybrid local document search in a single binary"
   homepage "https://github.com/tylern91/rqmd"
   license "MIT"
 
