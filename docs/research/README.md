@@ -8,6 +8,8 @@ next person who hits the same question.
 
 | Date | Doc | Summary |
 |------|-----|---------|
+||||||| parent of 7655944 (test(embed): measure the chunks a per-collection section rule would keep (#294 Stage 1))
+| 2026-12-10 | [section-embed-stage1.md](2026-12-10-section-embed-stage1.md) | #294 Stage 1: a per-collection section rule would drop whole documents from vector search (85.6% to 100% of documents have no matching heading on three real collections); do not build. |
 | 2026-12-10 | [retrieval-variants-on-notes.md](2026-12-10-retrieval-variants-on-notes.md) | #296: M1 to M4 re-measured on 49 judged queries over real notes (closes the "not proven on notes" caveat). M1 changes nothing, M3's shown passage changes for 41% of vector-matched hits (not decidable by metrics), M2 at 64 tokens passes the written bar by a few queries and needs a second judged set before any knob ships; M4 unchanged. |
 | 2026-12-09 | [setup-audit.md](2026-12-09-setup-audit.md) | Setup audit of the repo (8 lanes, two verifiers per finding): 78 of 82 findings survive; each has a disposition (fixed in #321, #324-#326, deferred, or filed as #316-#319). |
 | 2026-11-25 | [search-and-indexing-idea-review.md](2026-11-25-search-and-indexing-idea-review.md) | Review of externally reported search and indexing ideas against the code: eight adopted and merged (#285-#292), three design issues (#293-#295), four measured on a public abstracts fixture (#296) with a do-not-build verdict that is not proven on notes, and a dropped list with reasons. |
