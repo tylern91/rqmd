@@ -310,9 +310,18 @@ rqmd/                    # repo root = Cargo workspace
 │   └── rqmd-mcp/        # MCP server (rmcp, stdio + HTTP)
 ├── docs/                # SYNTAX.md, CLI.md, MODELS.md, MCP.md,
 │                        # CONFIGURATION.md, ARCHITECTURE.md, CRATE-API.md,
-│                        # MIGRATING.md, TROUBLESHOOTING.md, INSTALL.md
+│                        # MIGRATING.md, TROUBLESHOOTING.md, INSTALL.md,
+│                        # design/ (proposals that change no code yet)
 └── assets/              # rqmd_architecture.svg
 ```
+
+### Design notes
+
+Proposals that answer a design issue and change no code live in `docs/design/`:
+
+- [vector-export-import.md](design/vector-export-import.md): exporting and importing embedded vectors between indexes.
+- [section-embed-rules.md](design/section-embed-rules.md): a per-collection rule to embed only chosen sections, with the measurement bar for building it.
+- [mcp-container-image.md](design/mcp-container-image.md): a container image for the MCP server.
 
 ### Build profiles
 
