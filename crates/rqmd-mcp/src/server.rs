@@ -19,7 +19,7 @@ use rqmd_core::{
     Deadline, Document, Recency, SearchOptions, Store, StoreConfig, clamp_per_file, db,
     parse_half_life, resolve, section_numbers, snap_char_boundary_backward, store as core_store,
 };
-use rqmd_llm::{BackendKind, create_backend, no_backend};
+use rqmd_llm::{BackendKind, InferenceBackend, create_backend, no_backend};
 use tokio::task::JoinHandle;
 
 use crate::prefetch::Outcome;
@@ -283,14 +283,25 @@ impl RqmdServer {
     /// without this it would serve the snapshot it saw at startup forever,
     /// even after a separate `rqmd index`/`update`/`embed` run.
     fn ml(&self) -> anyhow::Result<std::sync::MutexGuard<'_, Store>> {
-        let store = self.ml_store.get_or_try_init(|| {
+        self.ml_with(|| {
             let kind = BackendKind::from_env();
             eprintln!(
                 "[rqmd-mcp] Loading inference backend (kind={kind:?}, models download on first run)..."
             );
+            create_backend(&kind).context("failed to init inference backend")
+        })
+    }
+
+    /// [`Self::ml`] with the backend constructor passed in, so a test can see
+    /// what has happened by the time the backend is built.
+    fn ml_with(
+        &self,
+        build_backend: impl FnOnce() -> anyhow::Result<Box<dyn InferenceBackend>>,
+    ) -> anyhow::Result<std::sync::MutexGuard<'_, Store>> {
+        let store = self.ml_store.get_or_try_init(|| {
             require_index(&self.index_dir)?;
             self.wait_for_prefetch();
-            let backend = create_backend(&kind).context("failed to init inference backend")?;
+            let backend = build_backend()?;
             eprintln!("[rqmd-mcp] Backend ready.");
             let config = make_config(&self.index_dir);
             let s = Store::open(config, backend)?;
@@ -1721,6 +1732,40 @@ mod tests {
         assert!(
             server.prefetch.lock().unwrap().is_none(),
             "handle is waited on once"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_backend_is_built_only_after_the_startup_download_finished() {
+        let (_dir, server) = pool_server(1);
+        let done = Arc::new(AtomicUsize::new(0));
+        let d = done.clone();
+        server.track_prefetch(crate::prefetch::spawn_with(
+            false,
+            || true,
+            move || async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                d.store(1, Ordering::SeqCst);
+                Ok(())
+            },
+        ));
+        let seen_at_build = Arc::new(AtomicUsize::new(usize::MAX));
+        let (s, seen) = (server.clone(), seen_at_build.clone());
+        tokio::task::spawn_blocking(move || {
+            let build = || {
+                seen.store(done.load(Ordering::SeqCst), Ordering::SeqCst);
+                Ok(no_backend())
+            };
+            drop(s.ml_with(build).expect("ml store"));
+            // The store is cached: a second call builds nothing.
+            drop(s.ml_with(|| panic!("backend built twice")).expect("cached"));
+        })
+        .await
+        .expect("blocking task");
+        assert_eq!(
+            seen_at_build.load(Ordering::SeqCst),
+            1,
+            "the backend was built while the download was still running"
         );
     }
 
