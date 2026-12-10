@@ -8,6 +8,7 @@ rust-version = "1.99"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
 
 [profile.dev.package."*"]
 opt-level = 3

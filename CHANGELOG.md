@@ -68,6 +68,14 @@
 ### Fixed
 - The MCP `status` tool and the `get` and `multi_get` tools no longer report healthy-looking empty results when the index cannot be read: a failing query in `status` is now a tool error instead of a count of 0 or "No collections", `get` fails instead of returning an empty body under the document header, and `multi_get` prints an error line for a document it cannot read while still returning the others. Output for a readable index is unchanged.
 - MCP error replies for a failed store open, index reload, inference backend load, search or query, and for a failed document read, now name only the kind of failure and no longer include filesystem paths; the full error is written to the server's stderr.
+- The MCP daemon no longer follows a symlink at `.rqmd/mcp.pid` or `.rqmd/mcp.log` (a cloned
+  repository can ship a `.rqmd/` with planted links), and it now checks that the daemon behind a
+  pidfile serves the index being operated on before `mcp stop` or `mcp status` act on it. A
+  foreground `rqmd mcp --http` refuses to start over a pidfile whose daemon may still be alive, and
+  removes the pidfile only if it wrote it. A pid that answers EPERM counts as alive while waiting for
+  a stop, and a failed `setsid` aborts the spawn instead of leaving a daemon on the terminal's session.
+- Workspace lint `clippy::undocumented_unsafe_blocks` is now denied, and every `unsafe` block carries
+  a `SAFETY:` comment.
 - The MCP `query` tool no longer starts a second download of the models while the startup download is still running: the first `query` now waits for it, and downloads on its own only when the startup download failed. Setting `RQMD_NO_MODEL_PREFETCH=1` still skips the startup download. Closes #305.
 - Ctrl-C at a macOS terminal now prints `rqmd: interrupted by SIGINT` without naming the terminal
   emulator. macOS reports the process that wrote the key to the terminal as the sender; that
