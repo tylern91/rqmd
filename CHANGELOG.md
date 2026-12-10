@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- The release changelog stamper (`scripts/stamp-changelog-refs.sh`) no longer lists every commit of a large release on each bullet it cannot match to one commit. A release of more than `STAMP_MAX_FALLBACK_REFS` commits (default 5) now gets one compare link for the range on such a bullet. Listing them all made the v0.35.0 release body 184,988 characters, over GitHub's 125,000-character limit, so the Release was not created after the tag was pushed. A bullet that matches one commit scope still links that commit.
+
 ## [0.35.0] - 2026-12-10
 
 ### Added

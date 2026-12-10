@@ -11,18 +11,23 @@
 # Environment:
 #   CHANGELOG     — path to CHANGELOG.md (default: ./CHANGELOG.md)
 #   REPO_SLUG     — owner/repo (default: derived from `git remote get-url origin`)
+#   STAMP_MAX_FALLBACK_REFS — most per-commit refs the fallback may stamp on one bullet (default 5)
 #
 # Behavior:
 #   - Every "- " bullet in the version's section gets a trailing ref:
 #       ([`<hash>`](.../commit/<hash>)) by [@user](.../<user>) in [#NN](.../pull/NN)
 #   - Bullets spanning multiple lines (continuation lines indented 2 spaces) are
 #     stamped on their LAST physical line, never mid-sentence.
-#   - Idempotent: a bullet whose last line already contains "/commit/" is left alone.
+#   - Idempotent: a bullet whose last line already contains "/commit/" or "/compare/" is left alone.
 #   - Single-commit release (the common case): every bullet gets that commit's ref.
 #   - Multi-commit release: each bullet's leading backtick token is matched against
 #     commit scopes (`type(scope): ...`). Unique match wins. No match or ambiguous
 #     match falls back to stamping ALL of the release's refs and prints the bullet
 #     to stderr as needing manual review — this script never silently guesses.
+#     When the release has more than STAMP_MAX_FALLBACK_REFS commits (default 5),
+#     the fallback stamps one compare link for the whole range instead: a ref per
+#     commit on every bullet pushed the v0.35.0 body past GitHub's 125,000-character
+#     release limit (43 commits, 27 bullets).
 #
 # Output: rewrites CHANGELOG in place; review-needed bullets go to stderr.
 set -Eeuo pipefail
@@ -158,6 +163,31 @@ for r in "${c_ref[@]}"; do
   all_refs_joined="${all_refs_joined:+${all_refs_joined} · }${r}"
 done
 
+# One compare link for the whole range, used by the fallback when the release has too many
+# commits to list on every bullet. A pre-tag run (head_override) names the end by commit hash,
+# because HEAD would move; a post-tag run names it by tag.
+max_fallback_refs="${STAMP_MAX_FALLBACK_REFS:-5}"
+case "$max_fallback_refs" in
+  '' | *[!0-9]*)
+    printf 'stamp-changelog-refs: STAMP_MAX_FALLBACK_REFS must be a number, got "%s"\n' "$max_fallback_refs" >&2
+    exit 1
+    ;;
+esac
+fallback_refs="$all_refs_joined"
+if [ "${#c_hash[@]}" -gt "$max_fallback_refs" ]; then
+  if [ "$head_override" = true ]; then
+    end_label="$(git rev-parse --short "$range_end")"
+  else
+    end_label="$range_end"
+  fi
+  if [ -n "$prev_tag" ]; then
+    range_label="${prev_tag}...${end_label}"
+  else
+    range_label="$end_label"
+  fi
+  fallback_refs="([\`${range_label}\`](https://github.com/${REPO_SLUG}/compare/${range_label}))"
+fi
+
 resolve_ref() {
   local first_line="$1"
   if [ "$multi" = false ]; then
@@ -182,7 +212,7 @@ resolve_ref() {
     printf '%s' "${c_ref[$match_idx]}"
   else
     printf 'REVIEW: %s: %s\n' "$tag" "${first_line:0:80}" >&2
-    printf '%s' "$all_refs_joined"
+    printf '%s' "$fallback_refs"
   fi
 }
 
@@ -220,7 +250,7 @@ while (( i < n )); do
       j=$((j + 1))
     done
     last_idx=$(( ${#bullet[@]} - 1 ))
-    if [[ "${bullet[$last_idx]}" == *"/commit/"* ]]; then
+    if [[ "${bullet[$last_idx]}" == *"/commit/"* ]] || [[ "${bullet[$last_idx]}" == *"/compare/"* ]]; then
       out+=("${bullet[@]}")
     else
       ref="$(resolve_ref "${bullet[0]}")"
