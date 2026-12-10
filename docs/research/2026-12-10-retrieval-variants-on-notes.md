@@ -11,7 +11,7 @@ Closes the open measurement in [#296](https://github.com/tylern91/rqmd/issues/29
 
 ## Method
 
-One binary carries all three variants, each switched on by an environment variable and unchanged when unset. The code is on branch `research/m296-variants` (one commit on top of `main` at 477bde8: `fts.rs`, `store.rs` and the `rqmd-llm` crate, +94/-4 lines). Every run used the same index clone, `RQMD_QUERY_CACHE=0` and `RTK_DISABLED=1`:
+One binary carries all three variants, each switched on by an environment variable and unchanged when unset. The code is on branch `research/m296-variants` (one commit on top of `main` at 6e44e9d: `fts.rs`, `store.rs` and the `rqmd-llm` crate, +94/-4 lines). Every run used the same index clone, `RQMD_QUERY_CACHE=0` and `RTK_DISABLED=1`:
 
 ```
 RQMD_INDEX_DIR=<index clone> [VARIABLES] rqmd eval --judgements <judgements.jsonl> --mode hybrid --json
@@ -41,14 +41,14 @@ Two hybrid baseline runs gave identical metrics and identical per-query nDCG on 
 ## What the numbers support
 
 - **M1.** On notes the filter removes almost nothing (1 of 28 lines), so the ranking cannot change. This is a measured null on this set, not a proof for every corpus. The latency difference is within what a single run shows.
-- **M2.** Both budgets improve every aggregate metric and neither lowers one, which is the written bar apart from latency. But the evidence is small: at 64 tokens one query gained a hit, six moved up and two moved down; at 512 three queries gained a hit and one moved down. A two-sided exact sign test on the paired up and down queries gives p about 0.29 (6 against 2) and p about 0.38 (4 against 1), so neither result is separable from chance on 49 queries. A larger budget also costs time (+27.7%), which fails the bar. A smaller budget is faster (-7.2%) and still better here, which is plausible if long expansions add weak keyword and hypothetical-document lines. That reading is a guess, not measured. The gain is also larger than on the abstracts fixture (there N=64 moved nDCG@10 by +0.0003), so it is the notes corpus, not the knob, that decides.
+- **M2.** Both budgets improve every aggregate metric and neither lowers one, which is the written bar apart from latency. But the evidence is small: at 64 tokens six queries moved up (one of them gained a hit) and two moved down; at 512 three queries gained a hit and one moved down. A two-sided exact sign test on the paired up and down queries gives p about 0.29 (6 against 2) and p about 0.38 (4 against 1), so neither result is separable from chance on 49 queries. A larger budget also costs time (+27.7%), which fails the bar. A smaller budget is faster (-7.2%) and still better here, which is plausible if long expansions add weak keyword and hypothetical-document lines. That reading is a guess, not measured. The gain is also larger than on the abstracts fixture (there N=64 moved nDCG@10 by +0.0003), so it is the notes corpus, not the knob, that decides.
 - **M3.** The passage shown would change for 40.7% of hits that have a vector match (148 of 364), against 0 of 500 on the abstracts. Whether the changed passage is better is not something nDCG, MRR, recall or hit rate can say; it needs a small set of snippet labels. Until then the change is neither shown to help nor to hurt.
 - **M4.** Re-measuring would need a re-embed of the changed chunks, which is not allowed on a clone of the live index. The 2026-11-25 count stands.
 
 ## Decisions
 
 - **M1: do not build.** Reopen if a corpus where the filter drops a meaningful share of lines shows a metric change.
-- **M2: do not change the default.** Add `RQMD_EXPAND_MAX_TOKENS` as an opt-in setting only after a second, independent set of judged queries (new sample, new authors) confirms the gain at 64 tokens (proposed bar: at least 8 better and at most 1 worse query out of 49). The expansion cache keys on prompt and model, not on the budget, so the setting must be added to its key or the cache must be off when the variable is set. Tracked in a new issue.
+- **M2: do not change the default.** Add `RQMD_EXPAND_MAX_TOKENS` as an opt-in setting only after a second, independent set of judged queries (new sample, new authors) confirms the gain at 64 tokens (proposed bar: at least 8 better and at most 1 worse query out of 49). The expansion cache keys on prompt and model, not on the budget, so the setting must be added to its key or the cache must be off when the variable is set. Tracked in [#333](https://github.com/tylern91/rqmd/issues/333).
 - **M3: do not build yet.** Reopen when snippet labels exist for about 50 hits where the passage differs.
 - **M4: unchanged.**
 
