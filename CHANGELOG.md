@@ -66,6 +66,8 @@
 - A `-c` or `collections` name that is not registered is now an error that names it and lists the registered collections, instead of "No results". `rqmd query`, `search` and `vsearch` and the MCP `query`, `search` and `multi_get` tools check it before any refresh or model load; a registered collection with no matching documents still answers "No results".
 
 ### Fixed
+- The MCP `status` tool and the `get` and `multi_get` tools no longer report healthy-looking empty results when the index cannot be read: a failing query in `status` is now a tool error instead of a count of 0 or "No collections", `get` fails instead of returning an empty body under the document header, and `multi_get` prints an error line for a document it cannot read while still returning the others. Output for a readable index is unchanged.
+- MCP error replies for a failed store open, index reload, inference backend load, search or query, and for a failed document read, now name only the kind of failure and no longer include filesystem paths; the full error is written to the server's stderr.
 - The MCP daemon no longer follows a symlink at `.rqmd/mcp.pid` or `.rqmd/mcp.log` (a cloned
   repository can ship a `.rqmd/` with planted links), and it now checks that the daemon behind a
   pidfile serves the index being operated on before `mcp stop` or `mcp status` act on it. A
