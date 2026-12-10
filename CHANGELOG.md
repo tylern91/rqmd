@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Added
-- `rqmd query --json` and the MCP `query` tool now return the raw reranker score of each hit as
+- `rqmd query --format json` and the MCP `query` tool now return the raw reranker score of each hit as
   `rerank_score`, beside the blended `score`. It is `null` in JSON (and left out of the MCP text)
   when reranking was skipped or failed, and for `search` and `vsearch`. Result order and the
   blended `score` are unchanged.
@@ -74,6 +74,7 @@
   a stop, and a failed `setsid` aborts the spawn instead of leaving a daemon on the terminal's session.
 - Workspace lint `clippy::undocumented_unsafe_blocks` is now denied, and every `unsafe` block carries
   a `SAFETY:` comment.
+- The MCP `query` tool no longer starts a second download of the models while the startup download is still running: the first `query` now waits for it, and downloads on its own only when the startup download failed. Setting `RQMD_NO_MODEL_PREFETCH=1` still skips the startup download. Closes #305.
 - Ctrl-C at a macOS terminal now prints `rqmd: interrupted by SIGINT` without naming the terminal
   emulator. macOS reports the process that wrote the key to the terminal as the sender; that
   process owns the pty and has no controlling terminal itself, so a SIGINT whose sender has none

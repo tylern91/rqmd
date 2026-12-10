@@ -33,9 +33,9 @@ while IFS= read -r -d '' file; do
   base="$(basename "$file")"
   [[ "$base" == "helpers.rs" ]] && continue
 
-  # Rule A: the fn on the line after #[test] / #[tokio::test] must match
-  # ^ac_[0-9]+_. attr_pending tracks "the previous non-blank line was a
-  # test attribute" across intervening lines like doc comments.
+  # Rule A: the fn following #[test] / #[tokio::test] must match
+  # ^ac_[0-9]+_. attr_pending tracks "no fn line seen since the test
+  # attribute" across intervening attributes and comments.
   attr_pending=0
   line_no=0
   while IFS= read -r line; do
@@ -46,6 +46,11 @@ while IFS= read -r -d '' file; do
       continue
     fi
     [[ -z "$trimmed" ]] && continue
+    # Other attributes (#[cfg(unix)], #[ignore], ...) and comments sit between
+    # #[test] and the fn; keep waiting for the fn line.
+    if [[ $attr_pending -eq 1 && ( "$trimmed" == '#['* || "$trimmed" == '//'* ) ]]; then
+      continue
+    fi
     if [[ $attr_pending -eq 1 ]]; then
       if [[ "$trimmed" =~ ^(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+([a-zA-Z0-9_]+) ]]; then
         fn_name="${BASH_REMATCH[3]}"

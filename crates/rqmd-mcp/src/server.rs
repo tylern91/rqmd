@@ -19,8 +19,10 @@ use rqmd_core::{
     Deadline, Document, Recency, SearchOptions, Store, StoreConfig, clamp_per_file, db,
     parse_half_life, resolve, section_numbers, snap_char_boundary_backward, store as core_store,
 };
-use rqmd_llm::{BackendKind, create_backend, no_backend};
+use rqmd_llm::{BackendKind, InferenceBackend, create_backend, no_backend};
+use tokio::task::JoinHandle;
 
+use crate::prefetch::Outcome;
 use crate::refresh::{FAILED_NOTICE, Refresher, UNAVAILABLE_NOTICE};
 
 /// Hard cap on documents returned by a single `multi_get` call. Without this,
@@ -200,6 +202,8 @@ pub struct RqmdServer {
     tool_timeout: Duration,
     /// Runs the pass behind `refresh: true`; absent in a server built as a library.
     refresher: Option<Refresher>,
+    /// The startup model download, until the first `ml()` call has waited on it.
+    prefetch: Arc<Mutex<Option<JoinHandle<Outcome>>>>,
 }
 
 impl RqmdServer {
@@ -225,6 +229,7 @@ impl RqmdServer {
             ml_store: Arc::new(once_cell::sync::OnceCell::new()),
             tool_timeout: tool_timeout_from_env(),
             refresher: None,
+            prefetch: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -247,6 +252,29 @@ impl RqmdServer {
         &self.index_dir
     }
 
+    /// Hand over the startup model download so the first `ml()` waits for it
+    /// instead of starting a second download of the same files.
+    pub(crate) fn track_prefetch(&self, handle: JoinHandle<Outcome>) {
+        *self.prefetch.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+    }
+
+    /// Wait for the startup download, once. A failed or aborted download is
+    /// not an error here: `create_backend` then downloads on its own.
+    /// Must run on the blocking pool, as the tool bodies do.
+    fn wait_for_prefetch(&self) {
+        let handle = self
+            .prefetch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let (Some(handle), Ok(rt)) = (handle, tokio::runtime::Handle::try_current()) else {
+            return;
+        };
+        if let Err(e) = rt.block_on(handle) {
+            eprintln!("[rqmd-mcp] Background model download task ended abnormally: {e}");
+        }
+    }
+
     /// Return the ML store, initialising it (loading models) on first call.
     ///
     /// Reloads the store if the on-disk index has changed since it was last
@@ -255,13 +283,25 @@ impl RqmdServer {
     /// without this it would serve the snapshot it saw at startup forever,
     /// even after a separate `rqmd index`/`update`/`embed` run.
     fn ml(&self) -> anyhow::Result<std::sync::MutexGuard<'_, Store>> {
-        let store = self.ml_store.get_or_try_init(|| {
+        self.ml_with(|| {
             let kind = BackendKind::from_env();
             eprintln!(
                 "[rqmd-mcp] Loading inference backend (kind={kind:?}, models download on first run)..."
             );
+            create_backend(&kind).context("failed to init inference backend")
+        })
+    }
+
+    /// [`Self::ml`] with the backend constructor passed in, so a test can see
+    /// what has happened by the time the backend is built.
+    fn ml_with(
+        &self,
+        build_backend: impl FnOnce() -> anyhow::Result<Box<dyn InferenceBackend>>,
+    ) -> anyhow::Result<std::sync::MutexGuard<'_, Store>> {
+        let store = self.ml_store.get_or_try_init(|| {
             require_index(&self.index_dir)?;
-            let backend = create_backend(&kind).context("failed to init inference backend")?;
+            self.wait_for_prefetch();
+            let backend = build_backend()?;
             eprintln!("[rqmd-mcp] Backend ready.");
             let config = make_config(&self.index_dir);
             let s = Store::open(config, backend)?;
@@ -1659,6 +1699,96 @@ mod tests {
             recency: None,
             refresh: None,
         }
+    }
+
+    /// Run `wait_for_prefetch` where the tool bodies run: on the blocking pool.
+    async fn wait_on_blocking_pool(server: &RqmdServer) {
+        let s = server.clone();
+        tokio::task::spawn_blocking(move || s.wait_for_prefetch())
+            .await
+            .expect("blocking task");
+    }
+
+    #[tokio::test]
+    async fn ml_waits_for_the_startup_download_instead_of_racing_it() {
+        let (_dir, server) = pool_server(1);
+        let done = Arc::new(AtomicUsize::new(0));
+        let d = done.clone();
+        server.track_prefetch(crate::prefetch::spawn_with(
+            false,
+            || true,
+            move || async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                d.store(1, Ordering::SeqCst);
+                Ok(())
+            },
+        ));
+        wait_on_blocking_pool(&server).await;
+        assert_eq!(
+            done.load(Ordering::SeqCst),
+            1,
+            "returned before the download finished"
+        );
+        assert!(
+            server.prefetch.lock().unwrap().is_none(),
+            "handle is waited on once"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_backend_is_built_only_after_the_startup_download_finished() {
+        let (_dir, server) = pool_server(1);
+        let done = Arc::new(AtomicUsize::new(0));
+        let d = done.clone();
+        server.track_prefetch(crate::prefetch::spawn_with(
+            false,
+            || true,
+            move || async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                d.store(1, Ordering::SeqCst);
+                Ok(())
+            },
+        ));
+        let seen_at_build = Arc::new(AtomicUsize::new(usize::MAX));
+        let (s, seen) = (server.clone(), seen_at_build.clone());
+        tokio::task::spawn_blocking(move || {
+            let build = || {
+                seen.store(done.load(Ordering::SeqCst), Ordering::SeqCst);
+                Ok(no_backend())
+            };
+            drop(s.ml_with(build).expect("ml store"));
+            // The store is cached: a second call builds nothing.
+            drop(s.ml_with(|| panic!("backend built twice")).expect("cached"));
+        })
+        .await
+        .expect("blocking task");
+        assert_eq!(
+            seen_at_build.load(Ordering::SeqCst),
+            1,
+            "the backend was built while the download was still running"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_aborted_download_does_not_stop_the_wait() {
+        let (_dir, server) = pool_server(1);
+        server.track_prefetch(crate::prefetch::spawn_with(
+            false,
+            || true,
+            || async { anyhow::bail!("network down") },
+        ));
+        wait_on_blocking_pool(&server).await;
+
+        let handle = crate::prefetch::spawn_with(
+            false,
+            || true,
+            || async { std::future::pending::<anyhow::Result<()>>().await },
+        );
+        handle.abort();
+        server.track_prefetch(handle);
+        wait_on_blocking_pool(&server).await;
+        // Nothing tracked at all (prefetch opted out, or a library server): no wait.
+        wait_on_blocking_pool(&server).await;
     }
 
     #[test]

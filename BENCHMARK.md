@@ -118,7 +118,7 @@ Note: models differ (embeddinggemma vs bge-base), so throughput is directional o
 
 Both candidates indexed the same corpus of ~500 markdown chunks (28 documents, average 18 chunks/doc) drawn from the qmd eval fixture set. Queries: 24 standard bench queries + 6 phrase queries. Search pipeline for each candidate was implemented to parity with qmd's TypeScript pipeline:
 
-- BM25 field weights: title=1.5, path=4.0, body=1.0 (Tantivy field-level boosting; LanceDB FTS all-fields)
+- BM25 field weights used in this bake-off: title=1.5, path=4.0, body=1.0 (Tantivy field-level boosting; LanceDB FTS all-fields). The shipped engine uses title=4.0, filepath=1.5, body=1.0 (`crates/rqmd-core/src/fts.rs`), so these figures were measured at a different setting
 - RRF formula: `weight / (k + rank + 1)`, k=60, original-query weight=2.0, top-rank bonuses
 - Vector cosine: `score = 1 - distance`
 - Top-K: 10 results
