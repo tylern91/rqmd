@@ -29,7 +29,7 @@ Restricted to documents that split into more than one chunk (the only ones a sec
 
 ## Decision
 
-**Do not build** the per-collection section rule with this pattern family. Close #294 with these numbers, as its third acceptance criterion provides. Reopen if a collection shows both at least 40% of chunks saved and fewer than 10% of documents without a matching heading (a proposed condition: the second figure is what separates trimming from dropping documents), measured by re-running the test above.
+**Do not build** the per-collection section rule with this pattern family. This overrides the design note's bar as written: the 40% saving condition is met on all three collections, and the retrieval half was not measured. The override rests on the no-matching-heading figures, because a saving made of dropped documents is not the trade the bar was written to approve. The design note's "Bar" paragraph should gain the second condition below if the rule is ever reconsidered. Close #294 with these numbers, as its third acceptance criterion provides. Reopen if a collection shows both at least 40% of chunks saved and fewer than 10% of documents without a matching heading (a proposed condition: the second figure is what separates trimming from dropping documents), measured by re-running the test above.
 
 ## Limits
 
