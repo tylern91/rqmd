@@ -104,6 +104,14 @@
   byte-identical to rqmd 0.34.0, and the index format is unchanged.
 
 ### Security
+- `serde_json` `1.0.154` -> `1.0.157`, fixing RUSTSEC-2026-0650 (a nested `RawValue` payload overflows
+  the stack past the 128-level depth limit) and RUSTSEC-2026-0649 (`RawValue` deserialized from a
+  `Map` skips JSON validation). 0650 is reachable: rmcp parses each MCP request body, over HTTP and
+  over stdio, into JSON values, and axum turns on `serde_json`'s `raw_value` feature; it is a denial
+  of service, and the HTTP server listens on loopback unless a non-loopback host is opted in. 0649
+  has no call site in rqmd. `1.0.157` was published 2026-12-07, so this bump is a one-off waiver of
+  the 30-day soak, carried by the `soak-waiver` PR label; the DoS class alone would not qualify.
+  Closes #311 and #312.
 - `.cargo/audit.toml` now ignores RUSTSEC-2026-0592 (`url` 2.5.8, stack overflow in
   `Url::origin()` on nested `blob:` URLs), RUSTSEC-2026-0543 (`chrono`) and RUSTSEC-2026-0542
   (`humantime`), the last two being unmaintained notices. `Url::origin()` is not reachable:
