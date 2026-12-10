@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-10
+
 ### Added
 - `rqmd query --format json` and the MCP `query` tool now return the raw reranker score of each hit as
   `rerank_score`, beside the blended `score`. It is `null` in JSON (and left out of the MCP text)
