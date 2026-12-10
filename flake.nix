@@ -1,5 +1,5 @@
 {
-  description = "rqmd - on-device hybrid document search (single static binary)";
+  description = "rqmd - on-device hybrid document search (single binary)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";

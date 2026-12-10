@@ -11,5 +11,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [env]
 # Test processes spawn the real MCP server; without this each one would start
-# a multi-gigabyte model download into the developer's cache.
+# a multi-gigabyte model download into the developer's cache. [env] applies to
+# every process cargo launches (cargo run, cargo test, build scripts), so a
+# server run through cargo also skips the startup download unless
+# RQMD_NO_MODEL_PREFETCH is set to 0 in the environment. A binary installed
+# with cargo install runs outside cargo and is not affected.
 RQMD_NO_MODEL_PREFETCH = "1"

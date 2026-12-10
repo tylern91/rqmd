@@ -18,10 +18,13 @@ single-maintainer project — but reports will be triaged.
 
 ## Automated scanning
 
-Every PR runs [Trivy](https://github.com/aquasecurity/trivy) against the
-dependency tree (`.github/workflows/security.yml`). CRITICAL-severity
-vulnerabilities with a known fix block the merge; HIGH-severity findings are
-recorded to the repository's Security tab for tracking but don't block.
+Every PR runs two jobs in `.github/workflows/security.yml`.
+[Trivy](https://github.com/aquasecurity/trivy) scans the dependency tree:
+CRITICAL-severity vulnerabilities with a known fix fail the job, while
+HIGH-severity findings are recorded to the repository's Security tab for
+tracking and don't fail it. `cargo-audit` checks the full resolved
+`Cargo.lock` graph against the RustSec advisory database and fails on any
+unpatched advisory not listed in `.cargo/audit.toml`, whatever its severity.
 
 ## Known design boundary: the MCP HTTP listener has no authentication
 

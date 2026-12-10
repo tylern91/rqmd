@@ -17,8 +17,8 @@ can treat them as read-only (for example, run them in plan mode without a prompt
 exception to a pure lookup is the opt-in `refresh: true` on `search` and `query`, which updates the
 full-text index before searching (see [Refreshing before a search](#refreshing-before-a-search));
 the index is a cache derived from the collection files, and a refresh never writes to the files. `openWorldHint`
-is left unset on every tool: `query` may download its models on first use, so a closed-world claim
-would be false for it. `destructiveHint` and `idempotentHint` are not set, because both are
+is left unset on every tool: the server starts a background download of any missing models at startup (skipped when `RQMD_NO_MODEL_PREFETCH` is `1` or `true`), and the first `query` waits for that download instead of starting its own, so a closed-world claim
+would be false. `destructiveHint` and `idempotentHint` are not set, because both are
 meaningful only for tools that are not read-only.
 
 ```sh

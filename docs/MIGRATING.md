@@ -6,7 +6,7 @@
 
 | Feature | qmd (TypeScript) | rqmd (Rust) |
 |---------|-----------------|-------------|
-| Runtime | Node.js required | Self-contained static binary |
+| Runtime | Node.js required | Self-contained single binary |
 | Startup | ~300 ms (JIT) | ~5 ms |
 | Search pipeline | BM25 + vector + RRF + rerank | Same pipeline, same parameters |
 | MCP server identity | `qmd` | `rqmd` |
