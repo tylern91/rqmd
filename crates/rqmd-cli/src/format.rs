@@ -146,6 +146,8 @@ fn libc_isatty(fd: i32) -> bool {
     unsafe extern "C" {
         fn isatty(fd: i32) -> i32;
     }
+    // SAFETY: `isatty` takes a plain integer fd and touches no memory; an invalid fd
+    // just returns 0.
     unsafe { isatty(fd) != 0 }
 }
 
@@ -187,6 +189,8 @@ pub fn term_width() -> Option<usize> {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
+    // SAFETY: TIOCGWINSZ writes one `winsize` through the pointer, and `Winsize` is a
+    // `repr(C)` match for it that lives for the duration of the call.
     let rc = unsafe { ioctl(2, TIOCGWINSZ, &mut ws as *mut Winsize) };
     if rc == 0 && ws.ws_col > 0 {
         Some(ws.ws_col as usize)

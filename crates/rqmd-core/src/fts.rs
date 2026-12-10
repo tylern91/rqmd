@@ -1035,10 +1035,12 @@ mod tests {
     /// test doesn't burn the default 30s wait.
     #[test]
     fn writer_mut_waits_for_lock_release_within_budget() {
-        // SAFETY: test-only env mutation; this test does not run concurrently
-        // with other tests reading this var (fts.rs tests are single-threaded
-        // in practice here since each opens its own TempDir and none else
-        // reads RQMD_LOCK_WAIT_SECS).
+        // SAFETY: not sound in the strict sense. `set_var` races with any
+        // concurrent environment read, and the threaded test harness runs other
+        // tests alongside this one; `lock_wait_budget` reads this variable on
+        // every `writer_mut`, so they can see the 5 s budget. rqmd-core has no
+        // `serial_test` dev-dependency to serialize against; the residual risk
+        // is accepted because the process is a test binary.
         unsafe {
             std::env::set_var("RQMD_LOCK_WAIT_SECS", "5");
         }
@@ -1071,6 +1073,7 @@ mod tests {
         );
 
         handle.join().unwrap();
+        // SAFETY: same residual risk as the `set_var` at the top of this test.
         unsafe {
             std::env::remove_var("RQMD_LOCK_WAIT_SECS");
         }

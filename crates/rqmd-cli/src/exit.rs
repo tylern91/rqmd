@@ -72,6 +72,7 @@ fn sent_by_tty_driver(pid: i32) -> bool {
         // written, or 0 on failure.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = i32::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+        // SAFETY: `info` is the buffer described above and `size` is its exact length.
         let written = unsafe {
             libc::proc_pidinfo(
                 pid,

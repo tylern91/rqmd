@@ -151,7 +151,9 @@ mod tests {
     fn opt_out_env_values() {
         // Parsing is exercised through the real env reader in one test to
         // avoid racing other tests on the process environment.
-        // SAFETY: this is the only test that touches NO_PREFETCH_ENV.
+        // SAFETY: no other test touches NO_PREFETCH_ENV, but `set_var` still races
+        // with environment reads on other test threads; rqmd-mcp has no
+        // `serial_test` dev-dependency, so the residual risk is accepted in tests.
         unsafe {
             std::env::remove_var(NO_PREFETCH_ENV);
             assert!(!opted_out());
