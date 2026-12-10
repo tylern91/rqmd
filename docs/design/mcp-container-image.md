@@ -157,7 +157,7 @@ Acceptance criteria:
 
 - OpenMP: whether `llama-cpp-sys-2` 0.1.160 (`Cargo.lock:2039-2040`) links `libgomp` dynamically on Linux was not checked; if it does, the runtime stage needs that package. The `ldd` criterion catches it either way.
 - `metal` on Linux: the Linux release build uses default features, which include `metal` (`crates/rqmd-cli/Cargo.toml:20`), with `LLAMA_METAL=0`. Neither rqmd crate has a `build.rs` that reads `LLAMA_METAL`, so what that variable does in the build was not verified; the image copies the release command so it inherits whatever the release does.
-- `HF_HUB_CACHE`: `docs/MODELS.md:82` says it is not read, while `crates/rqmd-llm/src/hub.rs:47` says the cache honours it. This design uses `HF_HOME` only, which both agree on; the disagreement should be settled separately.
+- `HF_HUB_CACHE`: `docs/MODELS.md:82` (corrected in #321) and `crates/rqmd-llm/src/hub.rs:47` now agree that it is honoured. This design uses `HF_HOME` only, which works either way.
 - Builder image tag: the official `rust` tag and digest for the chosen Debian release are picked at implementation time; the toolchain it carries must be at least the MSRV.
 - Refresh scope: whether `refresh: true` re-indexes collections mounted under `/docs/...` without `--allow-external-paths` (`docs/MCP.md:300-303`) was not traced.
 - Leftover `mcp.pid`: on a persistent index volume the pidfile from a previous container survives a crash. A stale pidfile is tested not to block startup (`crates/rqmd-cli/src/daemon.rs:534`), but a new container's PID 1 matching the recorded pid was not considered.
