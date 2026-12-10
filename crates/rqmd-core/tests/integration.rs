@@ -2866,3 +2866,68 @@ fn rename_collection_keeps_a_longer_path_in_another_collection() {
         vec!["proj/docs/readme.md"]
     );
 }
+
+/// Records every text it is asked to embed, so a test can see what reached the backend.
+struct RecordingEmbedBackend {
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl rqmd_llm::InferenceBackend for RecordingEmbedBackend {
+    fn embed(&mut self, text: &str) -> anyhow::Result<Vec<f32>> {
+        self.seen.lock().unwrap().push(text.to_string());
+        let mut v = vec![0.0_f32; rqmd_llm::EMBED_DIM];
+        v[0] = 1.0;
+        Ok(v)
+    }
+
+    fn rerank(&mut self, _query: &str, docs: &[&str]) -> anyhow::Result<Vec<f32>> {
+        Ok(vec![0.0; docs.len()])
+    }
+
+    fn generate(&mut self, _prompt: &str) -> anyhow::Result<String> {
+        Ok(String::new())
+    }
+
+    fn embed_model_name(&self) -> &str {
+        "recording"
+    }
+
+    fn rerank_model_name(&self) -> &str {
+        "recording"
+    }
+
+    fn generate_model_name(&self) -> &str {
+        "recording"
+    }
+}
+
+#[test]
+fn document_with_an_interior_nul_byte_reaches_the_embed_backend_intact() {
+    // The store must neither strip nor reject the byte: tokenizing it is the backend's job (the
+    // model-gated `rqmd-llm/tests/embed_nul.rs` covers the real tokenizer).
+    let dir = TempDir::new().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let config = StoreConfig {
+        db_path: dir.path().join("test.sqlite"),
+        tantivy_dir: dir.path().join("tantivy"),
+        hnsw_path: dir.path().join("hnsw.usearch"),
+        read_only: false,
+    };
+    let mut store = Store::open(
+        config,
+        Box::new(RecordingEmbedBackend { seen: seen.clone() }),
+    )
+    .unwrap();
+
+    let body = "captured line one\0captured line two\nplain second line";
+    store
+        .index_document("col", "capture.md", "Capture", body)
+        .unwrap();
+    store.flush().unwrap();
+
+    let texts = seen.lock().unwrap();
+    assert!(
+        texts.iter().any(|t| t.contains('\0')),
+        "the NUL byte never reached the backend: {texts:?}"
+    );
+}
