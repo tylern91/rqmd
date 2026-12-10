@@ -57,6 +57,13 @@ pub fn run_mcp(
         return rt.block_on(rqmd_mcp::run_stdio(server));
     }
 
+    if let Some(existing) = daemon::read_pidfile(index_dir) {
+        let identity = daemon::verify_identity(index_dir, &existing);
+        if let Some(why) = daemon::live_owner_refusal(&existing, &identity) {
+            bail!("cannot start MCP server: {why}");
+        }
+    }
+
     daemon::check_port_free(host, port).context("cannot start MCP server")?;
 
     eprintln!("Initialising RQMD MCP server...");
@@ -68,10 +75,17 @@ pub fn run_mcp(
     let index_dir_owned = index_dir.to_path_buf();
     let host_owned = host.to_string();
     let pid = std::process::id();
+    // The pidfile belongs to this process only once it has been written; a failed
+    // bind leaves whatever is there to its owner.
+    let wrote_pidfile = std::cell::Cell::new(false);
     let result = rt.block_on(rqmd_mcp::run_http(server, host, port, idle_exit, || {
-        daemon::write_pidfile(&index_dir_owned, pid, &host_owned, port)
+        daemon::write_pidfile(&index_dir_owned, pid, &host_owned, port)?;
+        wrote_pidfile.set(true);
+        Ok(())
     }));
-    daemon::remove_pidfile(index_dir);
+    if wrote_pidfile.get() {
+        daemon::remove_pidfile(index_dir);
+    }
     result
 }
 
@@ -122,7 +136,7 @@ fn spawn_daemon(
         .with_context(|| format!("failed to create index dir at {}", index_dir.display()))?;
 
     if let Some(existing) = daemon::read_pidfile(index_dir) {
-        match daemon::verify_identity(&existing) {
+        match daemon::verify_identity(index_dir, &existing) {
             daemon::Identity::Confirmed(_) => bail!(
                 "rqmd MCP daemon already running (pid {}) on http://{} — run `rqmd mcp stop` first",
                 existing.pid,
@@ -154,7 +168,8 @@ fn spawn_daemon(
 
     let exe = std::env::current_exe().context("cannot locate current executable")?;
     let log_path = daemon::log_path(index_dir);
-    let log_out = std::fs::File::create(&log_path).context("failed to create daemon log file")?;
+    let log_out =
+        daemon::open_for_write_no_follow(&log_path).context("failed to create daemon log file")?;
     let log_err = log_out
         .try_clone()
         .context("failed to clone daemon log handle")?;
@@ -197,9 +212,15 @@ fn spawn_daemon(
         // Detach into its own session so it isn't tied to this process's
         // controlling terminal/process group — otherwise it's a plain orphan
         // that a terminal-closing SIGHUP can still reach.
+        // SAFETY: the closure runs in the forked child before exec and calls only
+        // `setsid`, which is async-signal-safe, allocates nothing and takes no locks.
         unsafe {
             cmd.pre_exec(|| {
-                libc::setsid();
+                // A failure aborts the spawn, since a child still tied to this
+                // terminal's session is not the detached daemon the caller expects.
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
                 Ok(())
             });
         }

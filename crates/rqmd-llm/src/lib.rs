@@ -1623,16 +1623,20 @@ mod tests {
 
     impl EnvVarGuard {
         // SAFETY: `#[serial(inference_backend_env)]` on every test that
-        // constructs an EnvVarGuard is what makes these env mutations sound —
-        // it prevents concurrent access to the same env var from other tests.
+        // constructs an EnvVarGuard only keeps those tests from overlapping each
+        // other. Unserialized tests in this crate can still read the environment
+        // (e.g. HF_ENDPOINT, HF_TOKEN, RQMD_FORCE_CPU) on other threads while
+        // `set_var` runs, so this is a test-only residual risk, not a proof.
         fn set(key: &'static str, value: &str) -> Self {
             let prev = std::env::var(key).ok();
+            // SAFETY: see the comment on `set`.
             unsafe { std::env::set_var(key, value) };
             Self { key, prev }
         }
 
         fn unset(key: &'static str) -> Self {
             let prev = std::env::var(key).ok();
+            // SAFETY: see the comment on `set`.
             unsafe { std::env::remove_var(key) };
             Self { key, prev }
         }
@@ -1641,6 +1645,7 @@ mod tests {
     impl Drop for EnvVarGuard {
         // SAFETY: see `EnvVarGuard::set` — same `#[serial]` invariant applies on drop.
         fn drop(&mut self) {
+            // SAFETY: see the comment on `set`.
             unsafe {
                 match &self.prev {
                     Some(v) => std::env::set_var(self.key, v),

@@ -88,8 +88,25 @@ pub fn write_pidfile(index_dir: &Path, pid: u32, host: &str, port: u16) -> Resul
     };
     std::fs::create_dir_all(index_dir)?;
     let path = pidfile_path(index_dir);
-    std::fs::write(&path, serde_json::to_string_pretty(&record)?)
+    let body = serde_json::to_string_pretty(&record)?;
+    open_for_write_no_follow(&path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, body.as_bytes()))
         .with_context(|| format!("failed to write pidfile at {}", path.display()))
+}
+
+/// Opens `path` for writing, truncating it, but refuses to open through a
+/// symlink. A project-local `.rqmd/` can come with a cloned repository, so a
+/// plain create would truncate whatever file a planted `mcp.pid` or `mcp.log`
+/// link points at. `O_NOFOLLOW` fails the open before `O_TRUNC` takes effect.
+pub fn open_for_write_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
 }
 
 /// Missing or unparseable pidfiles are both treated as "no record" — a
@@ -130,8 +147,30 @@ pub fn fetch_health(host: &str, port: u16) -> Option<HealthResponse> {
     resp.json::<HealthResponse>().ok()
 }
 
-pub fn verify_identity(record: &PidRecord) -> Identity {
+/// True when a daemon's reported index directory is `index_dir`, compared
+/// as written first and then with both sides resolved, since the daemon may
+/// have been started through a different spelling of the same directory.
+fn same_index_dir(reported: &str, index_dir: &Path) -> bool {
+    let reported = Path::new(reported);
+    if reported == index_dir {
+        return true;
+    }
+    match (reported.canonicalize(), index_dir.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// `index_dir` is the directory the caller is operating on. A pid match alone
+/// is not enough: the pidfile is plain data and could name the live daemon of
+/// another index, so the daemon must also report serving `index_dir`.
+pub fn verify_identity(index_dir: &Path, record: &PidRecord) -> Identity {
     match fetch_health(&record.host, record.port) {
+        Some(health)
+            if health.pid == record.pid && !same_index_dir(&health.index_dir, index_dir) =>
+        {
+            Identity::Foreign(health)
+        }
         // The pidfile also names the host to ask, so a planted one could point
         // at a server that answers with any pid. An answer from a host that is
         // not loopback counts only when the recorded process start time agrees.
@@ -144,6 +183,21 @@ pub fn verify_identity(record: &PidRecord) -> Identity {
         }
         Some(health) => Identity::Foreign(health),
         None => identity_without_health(record),
+    }
+}
+
+/// Why a foreground server must not start on an index whose pidfile names a
+/// daemon, or `None` when the recorded daemon is gone or not this index's.
+pub fn live_owner_refusal(record: &PidRecord, identity: &Identity) -> Option<String> {
+    let address = rqmd_mcp::host_port(&record.host, record.port);
+    match identity {
+        Identity::Confirmed(_) | Identity::AliveUnresponsive | Identity::AliveUnverified(_) => {
+            Some(format!(
+                "an MCP daemon (pid {}) may already own this index on http://{address} — run `rqmd mcp stop` first",
+                record.pid
+            ))
+        }
+        Identity::Stale | Identity::Foreign(_) => None,
     }
 }
 
@@ -283,7 +337,7 @@ fn stop_daemon_with(index_dir: &Path, force: bool, grace: Duration) -> Result<()
         bail!("no MCP daemon is running for this index (no pidfile found)");
     };
 
-    match verify_identity(&record) {
+    match verify_identity(index_dir, &record) {
         Identity::Stale => {
             remove_pidfile(index_dir);
             match check_recorded_process(&record) {
@@ -301,6 +355,16 @@ fn stop_daemon_with(index_dir: &Path, force: bool, grace: Duration) -> Result<()
             record.pid,
             pidfile_path(index_dir).display()
         ),
+        Identity::Foreign(health) if health.pid == record.pid => {
+            bail!(
+                "refusing to stop: the daemon on port {} (pid {}) serves {}, not this index — \
+                 pidfile kept; if it is stale, delete {}",
+                record.port,
+                health.pid,
+                health.index_dir,
+                pidfile_path(index_dir).display()
+            );
+        }
         Identity::Foreign(health) => {
             bail!(
                 "refusing to stop: port {} is held by pid {}, not the recorded pid {} — \
@@ -362,7 +426,7 @@ pub fn status_daemon(index_dir: &Path) -> Result<()> {
         return Ok(());
     };
 
-    match verify_identity(&record) {
+    match verify_identity(index_dir, &record) {
         Identity::Confirmed(health) => {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -404,6 +468,13 @@ pub fn status_daemon(index_dir: &Path) -> Result<()> {
             remove_pidfile(index_dir);
             println!("rqmd MCP daemon: not running (stale pidfile removed)");
         }
+        Identity::Foreign(health) if health.pid == record.pid => {
+            println!(
+                "rqmd MCP daemon: pidfile present but the daemon on port {} (pid {}) serves {}, \
+                 not this index — pidfile kept, nothing signalled",
+                record.port, health.pid, health.index_dir
+            );
+        }
         Identity::Foreign(health) => {
             println!(
                 "rqmd MCP daemon: pidfile present but port {} is now held by a different \
@@ -417,6 +488,9 @@ pub fn status_daemon(index_dir: &Path) -> Result<()> {
 
 #[cfg(unix)]
 fn signal_terminate(pid: u32) -> Result<()> {
+    // SAFETY: `kill` takes two plain integers and touches no memory. `pid` came
+    // from `read_pidfile`, which rejects 0, 1, this process and anything above
+    // `i32::MAX`, so the cast cannot wrap into a process-group argument.
     let ret = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
     if ret != 0 {
         return Err(std::io::Error::last_os_error())
@@ -432,6 +506,9 @@ fn signal_terminate(_pid: u32) -> Result<()> {
 
 #[cfg(unix)]
 fn signal_kill(pid: u32) -> Result<()> {
+    // SAFETY: `kill` takes two plain integers and touches no memory. `pid` came
+    // from `read_pidfile` and was re-verified as the recorded daemon by
+    // `stop_daemon_with` just before this call.
     let ret = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     if ret != 0 {
         return Err(std::io::Error::last_os_error())
@@ -449,6 +526,8 @@ fn signal_kill(_pid: u32) -> Result<()> {
 /// may not signal.
 #[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks that the pid exists; `kill` takes two plain
+    // integers and touches no memory.
     let ret = unsafe { libc::kill(pid as i32, 0) };
     ret == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
@@ -459,10 +538,12 @@ fn pid_alive(_pid: u32) -> bool {
 }
 
 /// True once the pid has gone, false if it is still there after `timeout`.
+/// A pid that answers EPERM is alive, so a recycled pid owned by another user
+/// is never reported as stopped.
 #[cfg(unix)]
 fn wait_for_gone(pid: u32, timeout: Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
-    while unsafe { libc::kill(pid as i32, 0) } == 0 {
+    while pid_alive(pid) {
         if std::time::Instant::now() >= deadline {
             return false;
         }
@@ -480,8 +561,12 @@ fn wait_for_gone(_pid: u32, _timeout: Duration) -> bool {
 /// platform has no supported source or the process cannot be inspected.
 #[cfg(target_os = "macos")]
 pub fn process_start_time(pid: u32) -> Option<u64> {
+    // SAFETY: `proc_bsdinfo` is a plain C struct of integers and byte arrays, for
+    // which the all-zero bit pattern is a valid value.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the buffer is `info`, a live `proc_bsdinfo`, and `size` is exactly
+    // its size in bytes, so the kernel writes at most that many bytes into it.
     let got = unsafe {
         libc::proc_pidinfo(
             pid as libc::c_int,
@@ -504,6 +589,7 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
         .ok()?
         .lines()
         .find_map(|l| l.strip_prefix("btime ")?.trim().parse::<u64>().ok())?;
+    // SAFETY: `sysconf` takes an integer name and has no memory preconditions.
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     (hz > 0).then(|| btime + ticks / hz as u64)
 }
@@ -548,7 +634,7 @@ mod tests {
             process_start_unix: None,
         };
         assert!(matches!(
-            verify_identity(&record),
+            verify_identity(dir.path(), &record),
             Identity::AliveUnverified(NotOurs::NoRecordedStart)
         ));
 
@@ -560,7 +646,10 @@ mod tests {
             process_start_unix: process_start_time(std::process::id()).map(|t| t - 3600),
             ..record.clone()
         };
-        assert!(matches!(verify_identity(&recycled), Identity::Stale));
+        assert!(matches!(
+            verify_identity(dir.path(), &recycled),
+            Identity::Stale
+        ));
 
         // A stale identity must not block startup: the port itself is free,
         // so a fresh daemon can bind it once the caller removes the pidfile.
@@ -616,6 +705,139 @@ mod tests {
         }
         write(4242);
         assert_eq!(read_pidfile(dir.path()).expect("plausible pid").pid, 4242);
+    }
+
+    fn serve_health_once(body: String) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn health_from_another_index_is_foreign_even_when_the_pid_matches() {
+        let mine = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let body = format!(
+            r#"{{"pid":{},"index_dir":{}}}"#,
+            child.id(),
+            serde_json::to_string(&other.path().to_string_lossy()).unwrap()
+        );
+        let port = serve_health_once(body);
+        let record = PidRecord {
+            pid: child.id(),
+            host: "127.0.0.1".to_string(),
+            port,
+            index_dir: other.path().to_string_lossy().to_string(),
+            started_at: "2020-01-01T00:00:00Z".to_string(),
+            started_at_unix: 0,
+            process_start_unix: process_start_time(child.id()),
+        };
+        let identity = verify_identity(mine.path(), &record);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(matches!(identity, Identity::Foreign(_)));
+    }
+
+    #[test]
+    fn health_from_this_index_with_a_matching_pid_is_confirmed() {
+        let mine = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let body = format!(
+            r#"{{"pid":{},"index_dir":{}}}"#,
+            child.id(),
+            serde_json::to_string(&mine.path().to_string_lossy()).unwrap()
+        );
+        let port = serve_health_once(body);
+        let record = PidRecord {
+            pid: child.id(),
+            host: "127.0.0.1".to_string(),
+            port,
+            index_dir: mine.path().to_string_lossy().to_string(),
+            started_at: "2020-01-01T00:00:00Z".to_string(),
+            started_at_unix: 0,
+            process_start_unix: process_start_time(child.id()),
+        };
+        let identity = verify_identity(mine.path(), &record);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(matches!(identity, Identity::Confirmed(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_pidfile_is_refused_and_its_target_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("victim.txt");
+        std::fs::write(&target, "keep me").unwrap();
+        std::os::unix::fs::symlink(&target, pidfile_path(dir.path())).unwrap();
+        assert!(write_pidfile(dir.path(), 4242, "127.0.0.1", 8181).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_log_is_refused_and_its_target_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("victim.txt");
+        std::fs::write(&target, "keep me").unwrap();
+        let link = log_path(dir.path());
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(open_for_write_no_follow(&link).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pid_that_answers_eperm_is_not_reported_gone() {
+        // Pid 1 exists on every unix; for a non-root user kill(1, 0) is EPERM.
+        assert!(!wait_for_gone(1, Duration::from_millis(120)));
+    }
+
+    #[test]
+    fn foreground_start_is_refused_only_for_a_live_owner() {
+        let record = PidRecord {
+            pid: 4242,
+            host: "127.0.0.1".to_string(),
+            port: 8181,
+            index_dir: "/x".to_string(),
+            started_at: String::new(),
+            started_at_unix: 0,
+            process_start_unix: None,
+        };
+        let health = || HealthResponse {
+            pid: 4242,
+            index_dir: "/x".to_string(),
+        };
+        assert!(live_owner_refusal(&record, &Identity::Confirmed(health())).is_some());
+        assert!(live_owner_refusal(&record, &Identity::AliveUnresponsive).is_some());
+        assert!(
+            live_owner_refusal(
+                &record,
+                &Identity::AliveUnverified(NotOurs::NoRecordedStart)
+            )
+            .is_some()
+        );
+        assert!(live_owner_refusal(&record, &Identity::Stale).is_none());
+        assert!(live_owner_refusal(&record, &Identity::Foreign(health())).is_none());
     }
 
     #[test]

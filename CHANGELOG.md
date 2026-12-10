@@ -66,6 +66,14 @@
 - A `-c` or `collections` name that is not registered is now an error that names it and lists the registered collections, instead of "No results". `rqmd query`, `search` and `vsearch` and the MCP `query`, `search` and `multi_get` tools check it before any refresh or model load; a registered collection with no matching documents still answers "No results".
 
 ### Fixed
+- The MCP daemon no longer follows a symlink at `.rqmd/mcp.pid` or `.rqmd/mcp.log` (a cloned
+  repository can ship a `.rqmd/` with planted links), and it now checks that the daemon behind a
+  pidfile serves the index being operated on before `mcp stop` or `mcp status` act on it. A
+  foreground `rqmd mcp --http` refuses to start over a pidfile whose daemon may still be alive, and
+  removes the pidfile only if it wrote it. A pid that answers EPERM counts as alive while waiting for
+  a stop, and a failed `setsid` aborts the spawn instead of leaving a daemon on the terminal's session.
+- Workspace lint `clippy::undocumented_unsafe_blocks` is now denied, and every `unsafe` block carries
+  a `SAFETY:` comment.
 - Ctrl-C at a macOS terminal now prints `rqmd: interrupted by SIGINT` without naming the terminal
   emulator. macOS reports the process that wrote the key to the terminal as the sender; that
   process owns the pty and has no controlling terminal itself, so a SIGINT whose sender has none

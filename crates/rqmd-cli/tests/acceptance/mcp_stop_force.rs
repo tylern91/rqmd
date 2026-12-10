@@ -129,15 +129,16 @@ struct FakeHealth {
 }
 
 impl FakeHealth {
-    fn serve(pid: u32) -> FakeHealth {
+    fn serve(pid: u32, index_dir: &Path) -> FakeHealth {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("addr").port();
         let stop = Arc::new(AtomicBool::new(false));
+        let index_dir = serde_json::to_string(&index_dir.to_string_lossy()).expect("json");
         let thread = {
             let stop = stop.clone();
             std::thread::spawn(move || {
-                let body = format!(r#"{{"pid":{pid},"index_dir":"fake"}}"#);
+                let body = format!(r#"{{"pid":{pid},"index_dir":{index_dir}}}"#);
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut conn, _)) => {
@@ -210,7 +211,7 @@ fn run_stop(index_dir: &Path, force: bool) -> (bool, String) {
 fn ac_1_stop_without_force_never_sigkills_and_keeps_the_pidfile() {
     let dir = TempDir::new().expect("tempdir");
     let stub = Stub::spawn(dir.path(), false);
-    let health = FakeHealth::serve(stub.pid);
+    let health = FakeHealth::serve(stub.pid, dir.path());
     write_record(
         dir.path(),
         stub.pid,
@@ -243,7 +244,7 @@ fn ac_1_stop_without_force_never_sigkills_and_keeps_the_pidfile() {
 fn ac_2_force_kills_a_daemon_that_ignores_sigterm_and_removes_the_pidfile() {
     let dir = TempDir::new().expect("tempdir");
     let stub = Stub::spawn(dir.path(), false);
-    let health = FakeHealth::serve(stub.pid);
+    let health = FakeHealth::serve(stub.pid, dir.path());
     write_record(
         dir.path(),
         stub.pid,
@@ -312,7 +313,7 @@ fn ac_4_force_rechecks_the_start_time_before_sigkill() {
     // is wrong, so after the grace period --force must not escalate.
     let dir = TempDir::new().expect("tempdir");
     let stub = Stub::spawn(dir.path(), false);
-    let health = FakeHealth::serve(stub.pid);
+    let health = FakeHealth::serve(stub.pid, dir.path());
     write_record(
         dir.path(),
         stub.pid,
