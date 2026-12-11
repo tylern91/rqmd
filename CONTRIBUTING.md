@@ -228,6 +228,56 @@ least 30 days old, and pin each crate with
   start a release on its own. Apply `patch`, `minor` or `skip-release` by hand
   as described under "Semver labels".
 
+### Workflow action pinning
+
+Every `uses:` line in `.github/workflows/` that names a third-party action
+is pinned to the full 40-character commit SHA, with the release it points at
+in a trailing comment, for example
+`actions/checkout@<sha> # v7.0.1`. A tag can be moved after it is published;
+a SHA cannot, so a compromised tag cannot reach a job that holds the release
+GPG key, the GitHub App private key or a write token.
+
+- **Pinned:** every action in every workflow, including GitHub's own
+  `actions/*`, so there is no list of exceptions to keep current. A local
+  `uses: ./.github/workflows/...` call is not an external action and has no pin.
+- **May float:** nothing. `dtolnay/rust-toolchain` is pinned by SHA like the
+  rest and takes the Rust version from its `toolchain:` input (the comment
+  after the SHA names the branch the SHA came from).
+- **Bumps:** Dependabot's `github-actions` ecosystem (`.github/dependabot.yml`,
+  weekly, 30-day cooldown) opens a PR that moves the SHA and the version comment
+  together. To pin by hand, resolve the tag with
+  `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`; when `object.type` is
+  `tag` (an annotated tag), dereference it with
+  `gh api repos/<owner>/<repo>/git/tags/<object.sha>` and use that
+  `object.sha`.
+- **Secrets:** a reusable workflow gets only the secrets that its caller lists
+  under `secrets:`, and the called workflow declares the same names under
+  `on.workflow_call.secrets`. Never use `secrets: inherit`.
+- **Release toolchain:** `publish-assets.yml` builds the release binaries with
+  an exact Rust version (`toolchain: "1.x.y"`), not `stable`. Move it by hand,
+  in the same PR as any change to the CI toolchain, so a release is built with a
+  compiler that CI has already run.
+- **Release notes:** an empty release-notes body fails the `release` job. Add
+  the changelog entry, or label the PR `skip-release`, instead of expecting a
+  green run to mean a release was cut.
+
+### Yanked crates already in `Cargo.lock`
+
+`scripts/check-lock-soak.sh` fails a yanked crate only when a PR adds or
+changes it, and `cargo audit` reports an already-locked yanked crate as a
+warning. So a yanked crate that is already locked needs an entry of its own in
+`.cargo/audit.toml`, as a comment line in this form:
+
+```text
+# yanked-locked: <crate>@<version> | reason: <why it stays> | move on/after: <YYYY-MM-DD> | tracked: #<issue>
+```
+
+The line names the reason it cannot move yet (for example, the fixed release is
+inside the 30-day soak) and the date and issue that remove it. The check is
+manual: the lock-soak script does not look at crates already in the lock, so
+review `cargo audit` warnings for `yanked` when you touch `Cargo.lock`, and
+remove a line together with the bump that makes it obsolete.
+
 ### llama.cpp (`llama-cpp-2`) bump gate
 
 The embed fingerprint (`base_signature()` in `crates/rqmd-core/src/store.rs`)

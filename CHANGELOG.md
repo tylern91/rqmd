@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
+### Security
+- Every GitHub Actions `uses:` ref in `.github/workflows/` is now a full commit SHA with its release in a trailing comment, Dependabot's `github-actions` ecosystem bumps them, and the policy is in CONTRIBUTING.md. `release.yml` passes `publish-assets.yml` an explicit `HOMEBREW_APP_PRIVATE_KEY` instead of `secrets: inherit`, and `publish-assets.yml` builds the release binaries with Rust 1.100.1 instead of floating `stable`. CONTRIBUTING.md also states that a yanked crate already in `Cargo.lock` needs a `yanked-locked:` line in `.cargo/audit.toml` (a manual check). (#317)
+
 ### Fixed
+- An empty release-notes body now fails the `release` job instead of skipping the tag and Release and ending green. (#317)
 - The release changelog stamper (`scripts/stamp-changelog-refs.sh`) no longer lists every commit of a large release on each bullet it cannot match to one commit. A release of more than `STAMP_MAX_FALLBACK_REFS` commits (default 5) now gets one compare link for the range on such a bullet. Listing them all made the v0.35.0 release body 184,988 characters, over GitHub's 125,000-character limit, so the Release was not created after the tag was pushed. A bullet that matches one commit scope still links that commit.
 
 ## [0.35.0] - 2026-12-10

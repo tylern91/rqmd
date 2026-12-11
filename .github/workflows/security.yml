@@ -33,7 +33,7 @@ jobs:
       issues: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -57,14 +57,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
 
       # ── Step 1: Record CRITICAL + HIGH to the GitHub Security tab (non-blocking) ──
       - name: Trivy scan → SARIF
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           # Pinned: the action's own default is v0.70.0.
           version: v0.74.0
@@ -77,7 +77,7 @@ jobs:
         # exit-code defaults to 0 — this step never fails the job
 
       - name: Upload SARIF to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: always() # upload even if the blocking step below fails
         with:
           sarif_file: trivy-results.sarif
@@ -87,7 +87,7 @@ jobs:
       # ignore-unfixed: Rust transitive CVEs often have no upstream fix yet; without
       # this flag any advisory without a patched version would wedge every PR.
       - name: Trivy scan → block on CRITICAL
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           # Pinned: the action's own default is v0.70.0.
           version: v0.74.0

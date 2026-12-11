@@ -61,7 +61,7 @@ jobs:
     steps:
       - name: Mint release token from GitHub App
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
           private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
@@ -71,7 +71,7 @@ jobs:
       # persist-credentials default (true): "Create and push tag" below needs
       # the App token's Workflows permission wired into .git/config to push a
       # tag against a commit that touches .github/workflows/*.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
@@ -180,8 +180,9 @@ jobs:
         run: |
           size="$(tr -d '[:space:]' < /tmp/RELEASE_BODY.md | wc -c | tr -d ' ')"
           if [ "$size" -lt 10 ]; then
-            echo "::notice::release notes are empty — skipping tag + release"
+            echo "::error::release notes are empty; refusing to end green with no tag, assets or Homebrew sync"
             printf 'empty=true\n' >> "$GITHUB_OUTPUT"
+            exit 1
           else
             printf 'empty=false\n' >> "$GITHUB_OUTPUT"
           fi
@@ -327,4 +328,5 @@ jobs:
       breaking:  ${{ needs.release.outputs.breaking }}
       prev:      ${{ needs.release.outputs.latest }}
       pr_number: ${{ needs.release.outputs.pr_number }}
-    secrets: inherit
+    secrets:
+      HOMEBREW_APP_PRIVATE_KEY: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
