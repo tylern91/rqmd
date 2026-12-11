@@ -11,7 +11,7 @@ Closes the open measurement in [#296](https://github.com/tylern91/rqmd/issues/29
 
 ## Method
 
-One binary carries all three variants, each switched on by an environment variable and unchanged when unset. The code is on branch `research/m296-variants` (one commit on top of `main` at 6e44e9d: `fts.rs`, `store.rs` and the `rqmd-llm` crate, +94/-4 lines). Every run used the same index clone, `RQMD_QUERY_CACHE=0` and `RTK_DISABLED=1`:
+One binary carries all three variants, each switched on by an environment variable and unchanged when unset. The code is kept as [2026-12-10-retrieval-variants.patch](2026-12-10-retrieval-variants.patch) (one commit on top of `main` at 6e44e9d: `fts.rs`, `store.rs` and the `rqmd-llm` crate, +94/-4 lines). Every run used the same index clone, `RQMD_QUERY_CACHE=0` and `RTK_DISABLED=1`:
 
 ```
 RQMD_INDEX_DIR=<index clone> [VARIABLES] rqmd eval --judgements <judgements.jsonl> --mode hybrid --json
@@ -60,4 +60,4 @@ Two hybrid baseline runs gave identical metrics and identical per-query nDCG on 
 
 ## Reproducing
 
-`git rev-list --count main..research/m296-variants` is 1 on the day of writing, and the branch is on `origin`. Build it with its own `CARGO_TARGET_DIR`, confirm the binary holds the variables (`strings <binary> | rg RQMD_EXPAND_LEX_FILTER`), clone an index with `cp -c`, write a judgement file in the format of [CLI.md](../CLI.md#evaluating-search-quality), and run the command above for the baseline and each variant. The judgement file used here is not published because it describes private notes.
+Check out 6e44e9d in a worktree, `git apply` the patch, build it with its own `CARGO_TARGET_DIR`, confirm the binary holds the variables (`strings <binary> | rg RQMD_EXPAND_LEX_FILTER`), clone an index with `cp -c`, write a judgement file in the format of [CLI.md](../CLI.md#evaluating-search-quality), and run the command above for the baseline and each variant. The judgement file used here is not published because it describes private notes.

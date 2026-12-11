@@ -1,0 +1,190 @@
+diff --git a/crates/rqmd-core/src/fts.rs b/crates/rqmd-core/src/fts.rs
+index 92b433b..4d862ee 100644
+--- a/crates/rqmd-core/src/fts.rs
++++ b/crates/rqmd-core/src/fts.rs
+@@ -75,6 +75,16 @@ const KEYWORD_STOPWORDS: &[&str] = &[
+     "when", "where", "which", "who", "why", "will", "with", "would",
+ ];
+ 
++/// Research variant M1: the lowercased words of `text` with at least three
++/// letters that are not in [`KEYWORD_STOPWORDS`].
++pub(crate) fn content_terms(text: &str) -> HashSet<String> {
++    text.split(|c: char| !c.is_alphanumeric())
++        .filter(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 3)
++        .map(str::to_lowercase)
++        .filter(|w| !KEYWORD_STOPWORDS.contains(&w.as_str()))
++        .collect()
++}
++
+ /// Query-time weight of the `frontmatter` field relative to `body` (1.0).
+ const FRONTMATTER_BOOST: f32 = 2.0;
+ 
+diff --git a/crates/rqmd-core/src/store.rs b/crates/rqmd-core/src/store.rs
+index 5ce78dc..8daf8f2 100644
+--- a/crates/rqmd-core/src/store.rs
++++ b/crates/rqmd-core/src/store.rs
+@@ -1434,6 +1434,9 @@ impl Store {
+             None => query.to_string(),
+         };
+ 
++        if m3_flags() != (false, false) {
++            M3_VECTOR_POS.with_borrow_mut(HashMap::clear);
++        }
+         let (ranked_lists, list_meta) = self.retrieve_ranked_lists(
+             &parsed,
+             effective_intent.as_deref(),
+@@ -1907,6 +1910,27 @@ impl Store {
+         }
+ 
+         rank_picks(&mut picks, limit);
++        let (m3_swap, m3_stats) = m3_flags();
++        if m3_swap || m3_stats {
++            let vector_pos = M3_VECTOR_POS.take();
++            for pick in picks.iter_mut().filter(|p| p.rank == 0) {
++                let outcome = match vector_pos.get(&pick.filepath) {
++                    None => "no-vector-hit",
++                    Some(&(_, pos)) => {
++                        let chunks = chunk_document_for_path(&pick.filepath, &docs[pick.doc].body);
++                        let chunk = nearest_chunk(&chunks, pos);
++                        let same = chunk.1 == pick.chunk.1;
++                        if m3_swap {
++                            pick.chunk = chunk;
++                        }
++                        if same { "same" } else { "differs" }
++                    }
++                };
++                if m3_stats {
++                    eprintln!("m3: {outcome}");
++                }
++            }
++        }
+         self.picks_to_results(docs, picks)
+     }
+ 
+@@ -2145,7 +2169,10 @@ impl Store {
+             if let Some(start) = start {
+                 lookup += start.elapsed();
+             }
+-            if let Some((doc, _)) = found {
++            if let Some((doc, pos)) = found {
++                if m3_flags() != (false, false) {
++                    m3_record(format!("{}/{}", doc.collection, doc.path), sim, pos);
++                }
+                 results.push(RankedResult {
+                     filepath: format!("{}/{}", doc.collection, doc.path),
+                     title: doc.title,
+@@ -2207,6 +2234,16 @@ impl Store {
+             }
+             mismatch
+         };
++        // Research variant M1: drop `lex:` lines that are only filler or share
++        // no content term with the query. A query with no content term is left
++        // unfiltered.
++        let m1_filter = std::env::var("RQMD_EXPAND_LEX_FILTER").is_ok_and(|v| v == "1");
++        let m1_query_terms = if m1_filter {
++            crate::fts::content_terms(original_query)
++        } else {
++            HashSet::new()
++        };
++        let (mut m1_lex_lines, mut m1_dropped) = (0usize, 0usize);
+ 
+         for line in expansion.lines() {
+             deadline.check("an expansion query")?;
+@@ -2218,6 +2255,14 @@ impl Store {
+                     && !language_mismatch(text)
+                     && seen.insert(("lex", text))
+                 {
++                    m1_lex_lines += 1;
++                    if m1_filter
++                        && !m1_query_terms.is_empty()
++                        && crate::fts::content_terms(text).is_disjoint(&m1_query_terms)
++                    {
++                        m1_dropped += 1;
++                        continue;
++                    }
+                     let hits = self.fts_scoped(text, fetch_size, collections)?;
+                     if !hits.is_empty() {
+                         lists.push(fts_hits_to_ranked(&hits));
+@@ -2269,6 +2314,9 @@ impl Store {
+             }
+         }
+ 
++        if std::env::var("RQMD_EXPAND_LEX_FILTER_STATS").is_ok_and(|v| v == "1") {
++            eprintln!("m1: dropped {m1_dropped} of {m1_lex_lines} lex lines");
++        }
+         Ok((lists, metas))
+     }
+ 
+@@ -2535,6 +2583,33 @@ fn nearest_chunk(chunks: &[Chunk], pos: usize) -> (String, usize) {
+         .map_or((String::new(), 0), |c| (c.text.clone(), c.pos))
+ }
+ 
++thread_local! {
++    /// Research variant M3: per `collection/path`, the similarity and chunk
++    /// offset of the best vector hit of the current hybrid query, over every
++    /// vector leg. Filled only while an M3 variable is set.
++    static M3_VECTOR_POS: RefCell<HashMap<String, (f32, usize)>> = RefCell::new(HashMap::new());
++}
++
++/// Research variant M3: (`RQMD_PASSAGE_FROM_VECTOR`, `RQMD_PASSAGE_FROM_VECTOR_STATS`)
++/// each set to `1`.
++fn m3_flags() -> (bool, bool) {
++    let on = |key: &str| std::env::var(key).is_ok_and(|v| v == "1");
++    (
++        on("RQMD_PASSAGE_FROM_VECTOR"),
++        on("RQMD_PASSAGE_FROM_VECTOR_STATS"),
++    )
++}
++
++/// Keep `pos` for `filepath` when `sim` beats the hit recorded so far.
++fn m3_record(filepath: String, sim: f32, pos: usize) {
++    M3_VECTOR_POS.with_borrow_mut(|map| {
++        let entry = map.entry(filepath).or_insert((sim, pos));
++        if sim > entry.0 {
++            *entry = (sim, pos);
++        }
++    });
++}
++
+ /// Each candidate's chunks as `(text, offset)` pairs, best first.
+ type Sections = Vec<Vec<(String, usize)>>;
+ 
+diff --git a/crates/rqmd-llm/src/lib.rs b/crates/rqmd-llm/src/lib.rs
+index f96d544..343df66 100644
+--- a/crates/rqmd-llm/src/lib.rs
++++ b/crates/rqmd-llm/src/lib.rs
+@@ -1227,10 +1227,15 @@ impl InferenceBackend for LlamaCppBackend {
+         // (lex:/vec:/hyde:); the early-stop below exits as soon as the hyde: line
+         // is complete so we rarely reach this cap.
+         const MAX_EXPANSION_TOKENS: usize = 256;
++        // Research variant M2: an override of the budget; unset or invalid keeps 256.
++        let max_expansion_tokens = std::env::var("RQMD_EXPAND_MAX_TOKENS")
++            .ok()
++            .and_then(|v| v.trim().parse::<usize>().ok())
++            .unwrap_or(MAX_EXPANSION_TOKENS);
+ 
+         // Guard: prevent the prompt from blowing the context window.
+         let prompt_token_estimate = prompt.len() / 3; // conservative char-to-token ratio
+-        if prompt_token_estimate + MAX_EXPANSION_TOKENS > self.generate_n_ctx {
++        if prompt_token_estimate + max_expansion_tokens > self.generate_n_ctx {
+             anyhow::bail!(
+                 "expansion prompt too long ({} estimated tokens, ctx={})",
+                 prompt_token_estimate,
+@@ -1253,7 +1258,7 @@ impl InferenceBackend for LlamaCppBackend {
+             .tokenize(prompt.as_bytes(), true, true);
+ 
+         let n_prompt = tokens.len();
+-        if n_prompt + MAX_EXPANSION_TOKENS > self.generate_n_ctx {
++        if n_prompt + max_expansion_tokens > self.generate_n_ctx {
+             anyhow::bail!(
+                 "expansion prompt too long after tokenization ({n_prompt} tokens, ctx={})",
+                 self.generate_n_ctx
+@@ -1273,7 +1278,7 @@ impl InferenceBackend for LlamaCppBackend {
+ 
+         // n_cur tracks the absolute KV-cache position for each generated token.
+         // It starts right after the prompt and increments once per generated token.
+-        for (step, _) in (0..MAX_EXPANSION_TOKENS).enumerate() {
++        for (step, _) in (0..max_expansion_tokens).enumerate() {
+             let n_cur = (n_prompt + step) as i32;
+ 
+             // After the prompt decode the last-token logits are at the last batch slot.
