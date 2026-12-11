@@ -126,6 +126,22 @@ fn parse_tool_timeout(value: Option<&str>) -> Duration {
         .map_or(DEFAULT_TOOL_TIMEOUT, Duration::from_secs)
 }
 
+/// Returned when a tool call's deadline passes while the startup model download
+/// is still running. The message is what the client reads, so it names no path.
+#[derive(Debug)]
+struct ModelsDownloading;
+
+impl std::fmt::Display for ModelsDownloading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("models are still downloading; retry shortly")
+    }
+}
+
+impl std::error::Error for ModelsDownloading {}
+
+/// How often a waiting tool call looks at the download and at its deadline.
+const PREFETCH_POLL: Duration = Duration::from_millis(25);
+
 fn tool_timeout_from_env() -> Duration {
     parse_tool_timeout(std::env::var("RQMD_MCP_TOOL_TIMEOUT_SECS").ok().as_deref())
 }
@@ -233,6 +249,11 @@ impl RqmdServer {
         })
     }
 
+    /// The ceiling on one `query` call, which the HTTP session keep-alive must outlast.
+    pub(crate) fn tool_timeout(&self) -> Duration {
+        self.tool_timeout
+    }
+
     /// Override the `query` ceiling (default `RQMD_MCP_TOOL_TIMEOUT_SECS`, else 120 s).
     pub fn with_tool_timeout(mut self, timeout: Duration) -> Self {
         self.tool_timeout = timeout;
@@ -258,20 +279,39 @@ impl RqmdServer {
         *self.prefetch.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
     }
 
-    /// Wait for the startup download, once. A failed or aborted download is
-    /// not an error here: `create_backend` then downloads on its own.
+    /// Wait for the startup download until `deadline`. A failed or aborted
+    /// download is not an error here: `create_backend` then downloads on its
+    /// own. When the deadline passes first, the download keeps running and
+    /// stays tracked, so a later call waits for it again. The handle is only
+    /// taken once the download has finished, so concurrent callers all wait
+    /// on the same download.
     /// Must run on the blocking pool, as the tool bodies do.
-    fn wait_for_prefetch(&self) {
-        let handle = self
-            .prefetch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let (Some(handle), Ok(rt)) = (handle, tokio::runtime::Handle::try_current()) else {
-            return;
-        };
-        if let Err(e) = rt.block_on(handle) {
-            eprintln!("[rqmd-mcp] Background model download task ended abnormally: {e}");
+    fn wait_for_prefetch(&self, deadline: &Deadline) -> Result<(), ModelsDownloading> {
+        loop {
+            {
+                let mut slot = self.prefetch.lock().unwrap_or_else(PoisonError::into_inner);
+                match slot.as_ref() {
+                    None => return Ok(()),
+                    Some(handle) if handle.is_finished() => {
+                        let handle = slot.take();
+                        drop(slot);
+                        if let (Some(handle), Ok(rt)) =
+                            (handle, tokio::runtime::Handle::try_current())
+                            && let Err(e) = rt.block_on(handle)
+                        {
+                            eprintln!(
+                                "[rqmd-mcp] Background model download task ended abnormally: {e}"
+                            );
+                        }
+                        return Ok(());
+                    }
+                    Some(_) => {}
+                }
+            }
+            if deadline.is_expired() {
+                return Err(ModelsDownloading);
+            }
+            std::thread::sleep(PREFETCH_POLL);
         }
     }
 
@@ -282,8 +322,8 @@ impl RqmdServer {
     /// long-lived MCP daemon never indexes through its own stores, so
     /// without this it would serve the snapshot it saw at startup forever,
     /// even after a separate `rqmd index`/`update`/`embed` run.
-    fn ml(&self) -> anyhow::Result<std::sync::MutexGuard<'_, Store>> {
-        self.ml_with(|| {
+    fn ml(&self, deadline: &Deadline) -> anyhow::Result<std::sync::MutexGuard<'_, Store>> {
+        self.ml_with(deadline, || {
             let kind = BackendKind::from_env();
             eprintln!(
                 "[rqmd-mcp] Loading inference backend (kind={kind:?}, models download on first run)..."
@@ -296,11 +336,12 @@ impl RqmdServer {
     /// what has happened by the time the backend is built.
     fn ml_with(
         &self,
+        deadline: &Deadline,
         build_backend: impl FnOnce() -> anyhow::Result<Box<dyn InferenceBackend>>,
     ) -> anyhow::Result<std::sync::MutexGuard<'_, Store>> {
         let store = self.ml_store.get_or_try_init(|| {
             require_index(&self.index_dir)?;
-            self.wait_for_prefetch();
+            self.wait_for_prefetch(deadline)?;
             let backend = build_backend()?;
             eprintln!("[rqmd-mcp] Backend ready.");
             let config = make_config(&self.index_dir);
@@ -567,11 +608,14 @@ impl RqmdServer {
         let cols = p.collections.as_deref();
         let intent = p.intent.as_deref();
         let recency = recency_of(p.recency.as_deref())?;
+        // Bounds the wait for a startup model download; the query's own deadline
+        // starts once it holds the model store.
+        let wait_deadline = Deadline::after(self.tool_timeout);
         self.existing_index()?;
         self.check_collections(cols)?;
         let refresh_note = self.refresh_note(p.refresh, cols);
         let mut store = self
-            .ml()
+            .ml(&wait_deadline)
             .map_err(|e| client_error("Error loading inference backend", &e))?;
         let outcome = store
             .hybrid_query_outcome_with(
@@ -811,6 +855,9 @@ fn client_error(what: &str, e: &anyhow::Error) -> String {
     eprintln!("[rqmd-mcp] {what}: {e:#}");
     // A deadline error names only the stage and the limit, which the client
     // needs in order to retry with a longer timeout.
+    if let Some(downloading) = e.downcast_ref::<ModelsDownloading>() {
+        return format!("{what}: {downloading}");
+    }
     match e.downcast_ref::<rqmd_core::deadline::TimedOut>() {
         Some(timed_out) => format!("{what}: {timed_out}"),
         None => format!("{what}; see the server log for details"),
@@ -1832,9 +1879,10 @@ mod tests {
     /// Run `wait_for_prefetch` where the tool bodies run: on the blocking pool.
     async fn wait_on_blocking_pool(server: &RqmdServer) {
         let s = server.clone();
-        tokio::task::spawn_blocking(move || s.wait_for_prefetch())
+        tokio::task::spawn_blocking(move || s.wait_for_prefetch(&Deadline::none()))
             .await
-            .expect("blocking task");
+            .expect("blocking task")
+            .expect("no deadline, so no timeout");
     }
 
     #[tokio::test]
@@ -1884,9 +1932,12 @@ mod tests {
                 seen.store(done.load(Ordering::SeqCst), Ordering::SeqCst);
                 Ok(no_backend())
             };
-            drop(s.ml_with(build).expect("ml store"));
+            drop(s.ml_with(&Deadline::none(), build).expect("ml store"));
             // The store is cached: a second call builds nothing.
-            drop(s.ml_with(|| panic!("backend built twice")).expect("cached"));
+            drop(
+                s.ml_with(&Deadline::none(), || panic!("backend built twice"))
+                    .expect("cached"),
+            );
         })
         .await
         .expect("blocking task");
@@ -1917,6 +1968,72 @@ mod tests {
         wait_on_blocking_pool(&server).await;
         // Nothing tracked at all (prefetch opted out, or a library server): no wait.
         wait_on_blocking_pool(&server).await;
+    }
+
+    #[tokio::test]
+    async fn a_query_waiting_on_a_download_returns_at_its_deadline_and_leaves_it_running() {
+        let (_dir, server) = pool_server(1);
+        let server = server.with_tool_timeout(Duration::from_millis(100));
+        let handle = crate::prefetch::spawn_with(
+            false,
+            || true,
+            || async { std::future::pending::<anyhow::Result<()>>().await },
+        );
+        server.track_prefetch(handle);
+
+        let s = server.clone();
+        let started = std::time::Instant::now();
+        let err = tokio::task::spawn_blocking(move || s.query_blocking(unmatched_query()))
+            .await
+            .expect("blocking task")
+            .unwrap_err();
+
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "waited well past the 100 ms deadline: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            err,
+            "Error loading inference backend: models are still downloading; retry shortly"
+        );
+        assert!(!err.contains('/'), "path leaked: {err}");
+        let slot = server.prefetch.lock().unwrap();
+        let handle = slot.as_ref().expect("download is still tracked");
+        assert!(!handle.is_finished(), "the download was cancelled");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn a_later_call_after_the_download_finished_is_not_blocked() {
+        let (_dir, server) = pool_server(1);
+        let release = Arc::new(tokio::sync::Notify::new());
+        let r = release.clone();
+        server.track_prefetch(crate::prefetch::spawn_with(
+            false,
+            || true,
+            move || async move {
+                r.notified().await;
+                Ok(())
+            },
+        ));
+        let s = server.clone();
+        let first = tokio::task::spawn_blocking(move || {
+            s.wait_for_prefetch(&Deadline::after(Duration::from_millis(50)))
+        })
+        .await
+        .expect("blocking task");
+        assert!(first.is_err(), "the download had not finished");
+
+        release.notify_one();
+        let s = server.clone();
+        tokio::task::spawn_blocking(move || {
+            s.wait_for_prefetch(&Deadline::after(Duration::from_secs(30)))
+        })
+        .await
+        .expect("blocking task")
+        .expect("the download finished, so the wait ends");
+        assert!(server.prefetch.lock().unwrap().is_none());
     }
 
     #[test]
