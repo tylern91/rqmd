@@ -3165,6 +3165,7 @@ dependencies = [
  "anyhow",
  "axum",
  "http-body",
+ "hyper-util",
  "once_cell",
  "reqwest",
  "rmcp",
@@ -4236,6 +4237,7 @@ dependencies = [
  "http-body-util",
  "percent-encoding",
  "pin-project-lite",
+ "tokio",
  "tower-layer",
  "tower-service",
 ]
