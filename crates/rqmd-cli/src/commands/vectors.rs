@@ -527,6 +527,40 @@ struct RawRow {
     blob_len: i64,
 }
 
+/// Reject a vector no backend could have produced, so a damaged or crafted
+/// bundle cannot put NaN, infinite or all-zero vectors into the HNSW index,
+/// where they break cosine distance for every query.
+fn check_vector(v: &[f32]) -> std::result::Result<(), String> {
+    if let Some(x) = v.iter().find(|x| !x.is_finite()) {
+        return Err(format!("holds a non-finite value ({x})"));
+    }
+    if v.iter().all(|&x| x == 0.0) {
+        return Err("is all zeros".to_string());
+    }
+    Ok(())
+}
+
+/// Check every vector's values before the first write.
+fn check_vector_values(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT hash, seq, vector FROM vectors")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let blob: Vec<u8> = row.get(2)?;
+        let vector: Vec<f32> = blob
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        if let Err(why) = check_vector(&vector) {
+            let hash: String = row.get(0)?;
+            let seq: i64 = row.get(1)?;
+            bail!("bundle vector {hash}/{seq} {why}; nothing imported");
+        }
+    }
+    Ok(())
+}
+
 /// Group the bundle's rows by hash and check each group's structure and keys.
 fn read_groups(
     conn: &Connection,
@@ -664,6 +698,7 @@ pub fn import_bundle(
     let header = read_meta(&bundle)?;
     let declared = check_header(&header, identity)?;
     let groups = read_groups(&bundle, &declared, identity)?;
+    check_vector_values(&bundle)?;
     let declared_rows: usize = meta(&header, "row_count")?.parse().unwrap_or(usize::MAX);
     let actual_rows: usize = groups.values().map(Vec::len).sum();
     if declared_rows != actual_rows {
@@ -774,4 +809,35 @@ fn write_plans(
         }
     }
     checkpoint(s, &mut pending, &mut pending_deletes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(n: usize) -> Vec<f32> {
+        let mut v = vec![0.0; n];
+        v[0] = 1.0;
+        v
+    }
+
+    #[test]
+    fn a_finite_nonzero_vector_passes() {
+        assert!(check_vector(&unit(EMBED_DIM)).is_ok());
+    }
+
+    #[test]
+    fn non_finite_and_zero_vectors_are_rejected() {
+        let mut nan = unit(EMBED_DIM);
+        nan[1] = f32::NAN;
+        assert!(check_vector(&nan).unwrap_err().contains("non-finite"));
+        let mut inf = unit(EMBED_DIM);
+        inf[1] = f32::NEG_INFINITY;
+        assert!(check_vector(&inf).unwrap_err().contains("non-finite"));
+        assert!(
+            check_vector(&vec![0.0; EMBED_DIM])
+                .unwrap_err()
+                .contains("zeros")
+        );
+    }
 }
