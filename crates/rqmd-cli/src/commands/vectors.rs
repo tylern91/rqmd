@@ -530,12 +530,19 @@ struct RawRow {
 /// Reject a vector no backend could have produced, so a damaged or crafted
 /// bundle cannot put NaN, infinite or all-zero vectors into the HNSW index,
 /// where they break cosine distance for every query.
+/// Real embeddings sit near unit length; this range only excludes vectors
+/// whose norm underflows or overflows f32 distance arithmetic.
+const SQUARED_NORM_RANGE: std::ops::RangeInclusive<f64> = 1e-6..=1e6;
+
 fn check_vector(v: &[f32]) -> std::result::Result<(), String> {
     if let Some(x) = v.iter().find(|x| !x.is_finite()) {
         return Err(format!("holds a non-finite value ({x})"));
     }
-    if v.iter().all(|&x| x == 0.0) {
-        return Err("is all zeros".to_string());
+    let squared: f64 = v.iter().map(|&x| f64::from(x).powi(2)).sum();
+    if !SQUARED_NORM_RANGE.contains(&squared) {
+        return Err(format!(
+            "has squared norm {squared}, outside {SQUARED_NORM_RANGE:?}"
+        ));
     }
     Ok(())
 }
@@ -827,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_and_zero_vectors_are_rejected() {
+    fn non_finite_zero_and_huge_vectors_are_rejected() {
         let mut nan = unit(EMBED_DIM);
         nan[1] = f32::NAN;
         assert!(check_vector(&nan).unwrap_err().contains("non-finite"));
@@ -837,7 +844,12 @@ mod tests {
         assert!(
             check_vector(&vec![0.0; EMBED_DIM])
                 .unwrap_err()
-                .contains("zeros")
+                .contains("norm")
+        );
+        assert!(
+            check_vector(&vec![1e30_f32; EMBED_DIM])
+                .unwrap_err()
+                .contains("norm")
         );
     }
 }
