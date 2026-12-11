@@ -174,9 +174,23 @@ jobs:
       - name: Create the missing Release for an already-pushed tag
         id: recovered
         if: steps.guard.outputs.recover == 'true' && steps.ctx.outputs.dry_run != 'true'
+        env:
+          LATEST_TAG: ${{ steps.ver.outputs.latest }}
         run: |
           set -euo pipefail
           tag="${{ steps.ver.outputs.next }}"
+          # Publish only a tag the normal path would have produced: annotated,
+          # signed, matching the workspace version, on a commit with green CI.
+          if [ "$(git cat-file -t "$tag")" != "tag" ]; then
+            echo "::error::$tag is not an annotated tag; refusing to publish it"
+            exit 1
+          fi
+          if ! git cat-file tag "$tag" | grep -q -- '-----BEGIN PGP SIGNATURE-----'; then
+            echo "::error::$tag carries no signature; refusing to publish it"
+            exit 1
+          fi
+          bash scripts/check-version-sync.sh . --expect "${tag#v}"
+          bash scripts/require-green-ci.sh "$(git rev-parse HEAD)" "$LATEST_TAG"
           bash scripts/release-state.sh notes "$tag" > /tmp/RELEASE_BODY.md
           gh release create "$tag" \
             --title "$tag" \
