@@ -34,7 +34,7 @@ Three mounts, all configured through variables the binary already reads, so noth
 | Model cache | `/data/models` | `ENV HF_HOME=/data/models`; models land in `/data/models/hub/` (`docs/MODELS.md:82`) | read-write, or read-only with `HF_HUB_OFFLINE=1` |
 | Documents | same absolute path as at index time | `collection add` canonicalizes the root before storing it (`crates/rqmd-cli/src/commands/collection.rs:162-164`, `:128`) | read-only for the server |
 
-The index volume must be writable even for a server that never re-indexes: the server writes `mcp.pid` into the index directory once it binds (`crates/rqmd-cli/src/commands/mcp.rs:71-74`, `crates/rqmd-cli/src/daemon.rs:67-69`, `:75`). Setting `RQMD_INDEX_DIR` also makes the index `Explicit`, so the `.rqmd/` lookup in the working directory (`crates/rqmd-cli/src/store.rs:36-40`) never applies inside the container.
+The index volume must be writable even for a server that never re-indexes: the server writes `mcp.pid` into the index directory once it binds (`crates/rqmd-cli/src/commands/mcp.rs:82`, `crates/rqmd-cli/src/daemon.rs:67-69`, `:75`). Setting `RQMD_INDEX_DIR` also makes the index `Explicit`, so the `.rqmd/` lookup in the working directory (`crates/rqmd-cli/src/store.rs:36-40`) never applies inside the container.
 
 Document roots must be mounted at the path the index recorded, because the stored path is the canonical one. The documented pattern is to index inside the container (section 4) against a fixed mount such as `/docs/<name>`. An index built on the host and mounted in works only if the documents are mounted at their host paths too; on macOS those are `/Users/...` paths, which is legal in a Linux container but easy to get wrong. Whether a macOS-built index file set is byte-portable to Linux is not verified (Open questions).
 
@@ -60,7 +60,7 @@ Baking the models: the image grows from the section 1 budget to roughly 1 GB (em
 
 Same image, different command. The image's `ENTRYPOINT` is `["rqmd"]` and the server is the default `CMD` (section 6), so `docker run --rm -v idx:/data/index -v models:/data/models -v /path/to/notes:/docs/notes:ro <image> update` and `... embed` run beside the server against the same volumes. Writers and a running server are coordinated by the index lock: a refresh pass that finds the lock held by another process does not run and the search still answers (`docs/MCP.md:307-309`). Search tools read through read-only store handles (`docs/MCP.md:147-151`).
 
-For the server's own `refresh: true` path, an explicit `--index-dir`/`RQMD_INDEX_DIR` index is refreshed without `--allow-refresh` (`crates/rqmd-cli/src/main.rs:292-295`); whether collections under `/docs/...` count as outside the project for that pass (`docs/MCP.md:300-303`) was not traced and is listed under Open questions.
+For the server's own `refresh: true` path, an explicit `--index-dir`/`RQMD_INDEX_DIR` index is refreshed without `--allow-refresh` (`crates/rqmd-cli/src/main.rs:292-296`); whether collections under `/docs/...` count as outside the project for that pass (`docs/MCP.md:300-303`) was not traced and is listed under Open questions.
 ### Rejected alternative
 
 A supervisor or cron inside the server container: it adds a process manager to the image and hides scheduling from the orchestrator that already runs the container. Users who want periodic re-indexing schedule the one-shot container with their host's scheduler.
@@ -75,7 +75,7 @@ The default command binds `0.0.0.0` inside the container and passes the opt-in f
 
 The port is left to `RQMD_MCP_PORT` (default 8181, `crates/rqmd-cli/src/main.rs:275`) rather than passed as `--port`, because an explicit flag would override the variable and the healthcheck in section 6 reads the same variable.
 
-Without `--allow-non-loopback` (or `RQMD_MCP_ALLOW_NON_LOOPBACK=1`, `crates/rqmd-cli/src/main.rs:287-288`) the server refuses to start: `run_mcp` bails with `refusing to bind the MCP server to non-loopback host ...` when `--http` is set and the host is not `127.0.0.1`, `localhost` or `::1` (`crates/rqmd-cli/src/commands/mcp.rs:21-30`, `crates/rqmd-cli/src/daemon.rs:63-65`). `0.0.0.0` is explicitly non-loopback (`crates/rqmd-cli/src/daemon.rs:632-633`). So a user who overrides `CMD` and drops the flag gets that refusal, not a silently exposed server. The flag lives in `CMD`, not in an `ENV`, so `docker inspect` shows it and a one-shot `update` container does not inherit it.
+Without `--allow-non-loopback` (or `RQMD_MCP_ALLOW_NON_LOOPBACK=1`, `crates/rqmd-cli/src/main.rs:287-288`) the server refuses to start: `run_mcp` bails with `refusing to bind the MCP server to non-loopback host ...` when `--http` is set and the host is not `127.0.0.1`, `localhost` or `::1` (`crates/rqmd-cli/src/commands/mcp.rs:21-30`, `crates/rqmd-cli/src/daemon.rs:63-65`). `0.0.0.0` is explicitly non-loopback (`crates/rqmd-cli/src/daemon.rs:849-858`). So a user who overrides `CMD` and drops the flag gets that refusal, not a silently exposed server. The flag lives in `CMD`, not in an `ENV`, so `docker inspect` shows it and a one-shot `update` container does not inherit it.
 
 Binding `0.0.0.0` is needed because Docker's port publishing forwards to the container's network interface, not its loopback. The exposure is then limited on the host side: every documented example publishes on loopback only, `-p 127.0.0.1:8181:8181`.
 
@@ -102,7 +102,7 @@ The runtime stage creates a system user with a fixed UID/GID (10001), creates `/
 
 ### Rejected alternative
 
-`rqmd mcp status` as the probe: it goes through the pidfile in the index directory (`crates/rqmd-cli/src/commands/mcp.rs:104-106`) and daemon lifecycle code, so its result depends on volume state, and its exit code was not designed as a probe contract.
+`rqmd mcp status` as the probe: it goes through the pidfile in the index directory (`crates/rqmd-cli/src/commands/mcp.rs:118`) and daemon lifecycle code, so its result depends on volume state, and its exit code was not designed as a probe contract.
 
 ## 7. Release job: multi-arch, tags only, signing and provenance
 
@@ -160,7 +160,7 @@ Acceptance criteria:
 - `HF_HUB_CACHE`: `docs/MODELS.md:82` (corrected in #321) and `crates/rqmd-llm/src/hub.rs:47` now agree that it is honoured. This design uses `HF_HOME` only, which works either way.
 - Builder image tag: the official `rust` tag and digest for the chosen Debian release are picked at implementation time; the toolchain it carries must be at least the MSRV.
 - Refresh scope: whether `refresh: true` re-indexes collections mounted under `/docs/...` without `--allow-external-paths` (`docs/MCP.md:300-303`) was not traced.
-- Leftover `mcp.pid`: on a persistent index volume the pidfile from a previous container survives a crash. A stale pidfile is tested not to block startup (`crates/rqmd-cli/src/daemon.rs:534`), but a new container's PID 1 matching the recorded pid was not considered.
+- Leftover `mcp.pid`: on a persistent index volume the pidfile from a previous container survives a crash. `live_owner_refusal` (`crates/rqmd-cli/src/daemon.rs:191`, called at `crates/rqmd-cli/src/commands/mcp.rs:60-65`) refuses startup for a recorded daemon that answers with the recorded pid, or whose pid is alive but unresponsive or cannot be checked (`AliveUnverified`, including a record without a process start time). It does not refuse for a recorded pid that is gone or alive with a different process start time (`check_recorded_process`, `crates/rqmd-cli/src/daemon.rs:235`; stale-pidfile test at `crates/rqmd-cli/src/daemon.rs:620`). So a new container whose PID 1 is the server, started at a different time from the recorded one, is treated as stale and not refused. Still open: a start-time match within `START_TIME_SLACK_SECS` could still happen by pid reuse, and a record without a start time refuses as unverified even when its pid now belongs to an unrelated process. Neither was exercised in a container.
 - Index portability: whether an index built on macOS (SQLite, Tantivy, `hnsw.usearch`, `crates/rqmd-cli/src/store.rs:95-100`) opens unchanged on Linux in the container was not tested.
 - Model redistribution: whether the licences of the three default models permit shipping them inside a published image was not checked; it only matters if a `-models` variant is ever built.
 - Registry owner and image name on GHCR are a maintainer decision.
