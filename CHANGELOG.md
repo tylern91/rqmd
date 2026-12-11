@@ -4,8 +4,6 @@
 
 ### Security
 - Every GitHub Actions `uses:` ref in `.github/workflows/` is now a full commit SHA with its release in a trailing comment, Dependabot's `github-actions` ecosystem bumps them, and the policy is in CONTRIBUTING.md. `release.yml` passes `publish-assets.yml` an explicit `HOMEBREW_APP_PRIVATE_KEY` instead of `secrets: inherit`, and `publish-assets.yml` builds the release binaries with Rust 1.100.1 instead of floating `stable`. CONTRIBUTING.md also states that a yanked crate already in `Cargo.lock` needs a `yanked-locked:` line in `.cargo/audit.toml` (a manual check). (#317)
-
-### Security
 - The HTTP MCP server now bounds what one peer can hold open, on every bind: at most 512 connections, 64 `/mcp` requests in progress (a request over the cap gets `503`), 10 s to send request headers and 30 s between request body chunks. `/health` stays outside the request cap, so a flood of tool calls or a slow client cannot stall `rqmd mcp status`. `docs/MCP.md` now also states what the Host allowlist accepts for a non-loopback bind and that the server has no authentication (#318).
 
 ### Fixed
