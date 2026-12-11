@@ -70,7 +70,7 @@ jobs:
 
       - name: Mint release token from GitHub App
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
           private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
@@ -80,7 +80,7 @@ jobs:
       # persist-credentials default (true): "Create and push tag" below needs
       # the App token's Workflows permission wired into .git/config to push a
       # tag against a commit that touches .github/workflows/*.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
@@ -171,34 +171,6 @@ jobs:
           fi
           printf 'skip=%s\nrecover=%s\n' "$skip" "$recover" >> "$GITHUB_OUTPUT"
 
-      - name: Create the missing Release for an already-pushed tag
-        id: recovered
-        if: steps.guard.outputs.recover == 'true' && steps.ctx.outputs.dry_run != 'true'
-        env:
-          LATEST_TAG: ${{ steps.ver.outputs.latest }}
-        run: |
-          set -euo pipefail
-          tag="${{ steps.ver.outputs.next }}"
-          # Publish only a tag the normal path would have produced: annotated,
-          # signed, matching the workspace version, on a commit with green CI.
-          if [ "$(git cat-file -t "$tag")" != "tag" ]; then
-            echo "::error::$tag is not an annotated tag; refusing to publish it"
-            exit 1
-          fi
-          if ! git cat-file tag "$tag" | grep -q -- '-----BEGIN PGP SIGNATURE-----'; then
-            echo "::error::$tag carries no signature; refusing to publish it"
-            exit 1
-          fi
-          bash scripts/check-version-sync.sh . --expect "${tag#v}"
-          bash scripts/require-green-ci.sh "$(git rev-parse HEAD)" "$LATEST_TAG"
-          bash scripts/release-state.sh notes "$tag" > /tmp/RELEASE_BODY.md
-          gh release create "$tag" \
-            --title "$tag" \
-            --notes-file /tmp/RELEASE_BODY.md \
-            --latest \
-            --verify-tag
-          printf 'created=true\n' >> "$GITHUB_OUTPUT"
-
       - name: Assert workspace version matches the tag about to be cut
         # Catches the class of bug where "latest tag" (used to compute next
         # below) is behind Cargo.toml because an earlier release's CI run
@@ -245,8 +217,9 @@ jobs:
         run: |
           size="$(tr -d '[:space:]' < /tmp/RELEASE_BODY.md | wc -c | tr -d ' ')"
           if [ "$size" -lt 10 ]; then
-            echo "::notice::release notes are empty — skipping tag + release"
+            echo "::error::release notes are empty; refusing to end green with no tag, assets or Homebrew sync"
             printf 'empty=true\n' >> "$GITHUB_OUTPUT"
+            exit 1
           else
             printf 'empty=false\n' >> "$GITHUB_OUTPUT"
           fi
@@ -278,7 +251,7 @@ jobs:
 
       - name: Import GPG key
         id: gpg
-        if: steps.guard.outputs.skip == 'false'
+        if: steps.guard.outputs.skip == 'false' || steps.guard.outputs.recover == 'true'
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -329,6 +302,47 @@ jobs:
           git config user.signingkey "$GPG_KEY_ID"
           git config tag.gpgsign true
           printf 'signed=true\n' >> "$GITHUB_OUTPUT"
+
+      - name: Create the missing Release for an already-pushed tag
+        # Runs after "Import GPG key" so the tag's signature can be checked
+        # against the release key, not just found.
+        id: recovered
+        if: steps.guard.outputs.recover == 'true' && steps.ctx.outputs.dry_run != 'true'
+        env:
+          LATEST_TAG: ${{ steps.ver.outputs.latest }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.ver.outputs.next }}"
+          # Publish only a tag the normal path would have produced: annotated,
+          # signed by the release key, matching the workspace version, on a
+          # commit with green CI.
+          if [ "$(git cat-file -t "$tag")" != "tag" ]; then
+            echo "::error::$tag is not an annotated tag; refusing to publish it"
+            exit 1
+          fi
+          key="$(printf '%s' "${GPG_KEY_ID:-}" | tr 'a-f' 'A-F' | sed 's/^0X//')"
+          if [ -z "$key" ]; then
+            echo "::error::GPG_KEY_ID is not set; cannot verify $tag"
+            exit 1
+          fi
+          # VALIDSIG lists the signing subkey and primary key fingerprints;
+          # GPG_KEY_ID may be a long key id, so match it as a suffix.
+          if ! git verify-tag --raw "$tag" 2>&1 | awk -v key="$key" '
+              $2 == "VALIDSIG" { for (i = 3; i <= NF; i++) if (length($i) >= length(key) && substr($i, length($i) - length(key) + 1) == key) ok = 1 }
+              END { exit !ok }'; then
+            echo "::error::$tag has no valid signature from the release key; refusing to publish it"
+            exit 1
+          fi
+          bash scripts/check-version-sync.sh . --expect "${tag#v}"
+          bash scripts/require-green-ci.sh "$(git rev-parse HEAD)" "$LATEST_TAG"
+          bash scripts/release-state.sh notes "$tag" > /tmp/RELEASE_BODY.md
+          gh release create "$tag" \
+            --title "$tag" \
+            --notes-file /tmp/RELEASE_BODY.md \
+            --latest \
+            --verify-tag
+          printf 'created=true\n' >> "$GITHUB_OUTPUT"
 
       - name: Configure git committer
         if: steps.guard.outputs.skip == 'false'
@@ -395,4 +409,5 @@ jobs:
       breaking:  ${{ needs.release.outputs.breaking }}
       prev:      ${{ needs.release.outputs.latest }}
       pr_number: ${{ needs.release.outputs.pr_number }}
-    secrets: inherit
+    secrets:
+      HOMEBREW_APP_PRIVATE_KEY: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
