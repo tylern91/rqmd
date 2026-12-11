@@ -41,6 +41,7 @@ fn indexed_documents(index_dir: &Path) -> Option<i64> {
         .ok()
 }
 
+#[allow(unsafe_code)]
 fn send(pid: i32, signal: i32) {
     // SAFETY: plain syscall on the rqmd child this test spawned.
     assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
@@ -100,6 +101,7 @@ fn setup() -> Setup {
 /// child gets its own session and takes `stdin` as its controlling terminal, so
 /// a byte written to the other end of that pty reaches it as a
 /// terminal-generated signal.
+#[allow(unsafe_code)]
 fn run_update(
     setup: &Setup,
     stdin: Stdio,
@@ -350,6 +352,7 @@ fn ac_6_a_live_sender_is_named_by_pid_and_command() {
 /// A pty pair with echo off: nothing reads the master, so the echo of `^C`
 /// would sit unread in the output queue and the child's exit would wait on it
 /// (it hangs on macOS).
+#[allow(unsafe_code)]
 fn open_pty() -> (OwnedFd, std::fs::File) {
     let (mut master, mut slave) = (0, 0);
     // SAFETY: the out-pointers are valid; the null name, termios and winsize
@@ -385,6 +388,7 @@ fn open_pty() -> (OwnedFd, std::fs::File) {
 /// has a terminal. Ctrl-C written to a pty reaches the update as a
 /// terminal-generated SIGINT.
 #[test]
+#[allow(unsafe_code)]
 fn ac_7_a_terminal_ctrl_c_names_no_sender() {
     let setup = setup();
     let (master, slave) = open_pty();
@@ -423,6 +427,7 @@ fn ac_7_a_terminal_ctrl_c_names_no_sender() {
 /// A `kill -INT` from a shell that has its own terminal is still named, on
 /// macOS and Linux: only the pty writer is dropped.
 #[test]
+#[allow(unsafe_code)]
 fn ac_8_a_kill_int_from_a_shell_with_a_terminal_names_it() {
     let setup = setup();
     let (_master, shell_tty) = open_pty();

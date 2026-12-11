@@ -66,6 +66,7 @@ impl fmt::Display for Interrupted {
 /// (it already exited) is kept, so it is still named by pid.
 #[cfg(target_vendor = "apple")]
 fn sent_by_tty_driver(pid: i32) -> bool {
+    #[allow(unsafe_code)]
     fn tty_device(pid: i32) -> Option<u32> {
         // SAFETY: `info` is plain C data and is valid for the size passed;
         // `proc_pidinfo` writes at most that many bytes and returns the number
@@ -104,6 +105,7 @@ fn process_name(pid: i32) -> Option<String> {
 }
 
 #[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
 fn process_name(pid: i32) -> Option<String> {
     let mut buf = [0u8; 64];
     // SAFETY: `buf` is valid for the 64 bytes passed; `proc_name` writes at most

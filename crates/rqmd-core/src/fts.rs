@@ -1034,6 +1034,7 @@ mod tests {
     /// succeed once it is. Uses a short `RQMD_LOCK_WAIT_SECS` budget so the
     /// test doesn't burn the default 30s wait.
     #[test]
+    #[allow(unsafe_code)]
     fn writer_mut_waits_for_lock_release_within_budget() {
         // SAFETY: not sound in the strict sense. `set_var` races with any
         // concurrent environment read, and the threaded test harness runs other

@@ -99,6 +99,7 @@ fn stop_after_grace(child: &mut Child, whole_group: bool) {
     kill(child, whole_group);
 }
 
+#[allow(unsafe_code)]
 fn kill(child: &mut Child, whole_group: bool) {
     #[cfg(unix)]
     if whole_group && let Ok(pgid) = i32::try_from(child.id()) {
@@ -118,6 +119,7 @@ fn kill(child: &mut Child, whole_group: bool) {
 /// the hook. A hook in rqmd's own foreground group already got a terminal's
 /// Ctrl-C, so SIGINT is not sent twice.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn forward(child: &Child, signal: i32, own_group: bool) {
     let Ok(pid) = i32::try_from(child.id()) else {
         return;
@@ -146,6 +148,7 @@ mod tests {
         }
     }
 
+    #[allow(unsafe_code)]
     fn pid_alive(pid: i32) -> bool {
         // SAFETY: signal 0 only probes for existence.
         unsafe { libc::kill(pid, 0) == 0 }

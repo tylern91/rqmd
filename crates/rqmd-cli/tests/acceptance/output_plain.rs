@@ -53,6 +53,24 @@ fn on_terminal(index_dir: &Path, env_args: &[&str], rqmd_args: &[&str]) -> Optio
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Records that a test could not run without a pseudo-terminal. libtest has no skip result, so
+/// a test that just returned would be recorded as passed having asserted nothing.
+/// `scripts/run-acceptance-tests.sh` sets `RQMD_AC_SKIP_DIR` and reports a test that left a file
+/// there as skipped; outside it the test fails.
+fn record_skip(test: &str) {
+    let reason = "no pseudo-terminal output with escapes available";
+    match std::env::var_os("RQMD_AC_SKIP_DIR") {
+        Some(dir) => std::fs::write(
+            Path::new(&dir).join(format!("output_plain::{test}")),
+            reason,
+        )
+        .expect("record the skip"),
+        None => panic!(
+            "{test}: {reason}; run through scripts/run-acceptance-tests.sh to record it as skipped"
+        ),
+    }
+}
+
 /// A carriage return not followed by a line feed: a redraw in place. A
 /// terminal turns each newline into `\r\n`, which is not one.
 fn has_bare_carriage_return(s: &str) -> bool {
@@ -64,9 +82,16 @@ fn has_bare_carriage_return(s: &str) -> bool {
 
 /// `status` prints styled headings and `collection add` redraws a progress
 /// line, so a terminal run of both exercises stdout and stderr escapes. The
-/// first run, with colours allowed, proves the terminal setup emits escapes at
-/// all; `None` means it could not, and the caller skips.
+/// control `status` run, with colours allowed, proves the terminal setup emits
+/// escapes at all; it runs after `collection add` because `status` on a missing
+/// index prints only an unstyled error. `None` means no escapes were seen, and
+/// the caller records a skip.
 fn terminal_run(index_dir: &Path, fx_path: &Path, env_args: &[&str]) -> Option<String> {
+    let add = on_terminal(
+        index_dir,
+        env_args,
+        &["collection", "add", fx_path.to_str().expect("utf-8 path")],
+    )?;
     let control = on_terminal(
         index_dir,
         &["-u", "NO_COLOR", "TERM=xterm-256color"],
@@ -76,11 +101,6 @@ fn terminal_run(index_dir: &Path, fx_path: &Path, env_args: &[&str]) -> Option<S
         eprintln!("skipped: no pseudo-terminal output with escapes available");
         return None;
     }
-    let add = on_terminal(
-        index_dir,
-        env_args,
-        &["collection", "add", fx_path.to_str().expect("utf-8 path")],
-    )?;
     let status = on_terminal(index_dir, env_args, &["status"])?;
     Some(format!("{add}{status}"))
 }
@@ -143,6 +163,7 @@ fn ac_2_no_color_on_a_terminal_carries_no_escapes() {
         &fx.path,
         &["NO_COLOR=1", "TERM=xterm-256color"],
     ) else {
+        record_skip("ac_2_no_color_on_a_terminal_carries_no_escapes");
         return;
     };
     assert!(out.contains("Indexed 1 document(s)"), "output: {out:?}");
@@ -157,6 +178,7 @@ fn ac_3_dumb_terminal_has_no_escapes_and_no_redraw() {
     let index_dir = TempDir::new().expect("tempdir");
     let fx = fixture_collection("notes", "# Alpha\n\nbeta gamma\n");
     let Some(out) = terminal_run(index_dir.path(), &fx.path, &["TERM=dumb"]) else {
+        record_skip("ac_3_dumb_terminal_has_no_escapes_and_no_redraw");
         return;
     };
     assert!(out.contains("Indexing doc.md (1)"), "output: {out:?}");

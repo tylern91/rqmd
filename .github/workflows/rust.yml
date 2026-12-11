@@ -196,6 +196,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ matrix.toolchain }}
+          components: clippy, rustfmt
 
       - name: Install system dependencies
         run: |
@@ -210,6 +211,16 @@ jobs:
           cache-on-failure: true
           # PRs restore the cache but only main saves it (PR caches filled the repo's 10 GB cap).
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Runs on every Linux leg, so Linux-only cfg code and the MSRV toolchain
+      # are linted too; the macOS leg cannot see either.
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (workspace)
+        env:
+          LLAMA_METAL: "0"
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build (default, Linux CPU-only — no Metal)
         if: matrix.toolchain == 'stable'
@@ -334,10 +345,10 @@ jobs:
               printf '::error::reverse-orphan: %s (key %s) has no acceptance.json entry\n' "$fn" "$key" >&2
               missing=1
             fi
-          done < <(grep -rhoE '^fn ac_[0-9]+_[a-zA-Z0-9_]+' crates/rqmd-cli/tests/acceptance/*.rs \
-                     | sed -E 's/^fn //' \
+          done < <(grep -rhoE '^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+ac_[0-9]+_[a-zA-Z0-9_]+' crates/rqmd-cli/tests/acceptance/*.rs \
+                     | sed -E 's/^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+//' \
                      | while read -r name; do
-                         file="$(grep -lE "^fn ${name}\\(" crates/rqmd-cli/tests/acceptance/*.rs | head -1)"
+                         file="$(grep -lE "^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+${name}\\(" crates/rqmd-cli/tests/acceptance/*.rs | head -1)"
                          suite="$(basename "$file" .rs)"
                          printf '%s::%s\n' "$suite" "$name"
                        done)
@@ -355,7 +366,7 @@ jobs:
             fn="$(jq -r --arg k "$key" '.acceptance[$k].fn' acceptance.json)"
             name="${fn#*::}"
             file="crates/rqmd-cli/tests/acceptance/${suite}.rs"
-            if [[ ! -f "$file" ]] || ! grep -qE "^fn ${name}\(" "$file"; then
+            if [[ ! -f "$file" ]] || ! grep -qE "^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+${name}\(" "$file"; then
               printf '::error::forward-orphan: %s (fn %s) does not resolve to a real test\n' "$key" "$fn" >&2
               missing=1
             fi
@@ -375,32 +386,14 @@ jobs:
           fi
           printf 'PASS:ac-gate:all-passed\n'
 
-      - name: Check 4 — revert-evidence (every new/changed ac_N has a ledger row)
+      - name: Script tests (revert-evidence gate, acceptance lint and ledger runner)
         run: |
-          set -Eeuo pipefail
-          ledger="crates/rqmd-cli/tests/acceptance/revert-ledger.tsv"
-          changed="$(git diff --name-only origin/main...HEAD -- 'crates/rqmd-cli/tests/acceptance/*.rs' \
-                       | grep -v '/helpers\.rs$' || true)"
-          if [[ -z "$changed" ]]; then
-            printf 'SKIP:ac-gate:revert-evidence:no-new-or-changed-acs\n'
-            exit 0
-          fi
-          missing=0
-          while IFS= read -r file; do
-            [[ -f "$file" ]] || continue
-            suite="$(basename "$file" .rs)"
-            while IFS= read -r ac; do
-              if ! awk -F'\t' -v s="$suite" -v a="$ac" \
-                   '$1 == s && $2 == a { found=1 } END { exit !found }' "$ledger"; then
-                printf '::error::revert-evidence: %s::ac_%s has no row in %s\n' "$suite" "$ac" "$ledger" >&2
-                missing=1
-              fi
-            done < <(grep -oE '^fn ac_[0-9]+_' "$file" | sed -E 's/^fn ac_([0-9]+)_/\1/')
-          done <<< "$changed"
-          if [[ $missing -ne 0 ]]; then
-            exit 1
-          fi
-          printf 'PASS:ac-gate:revert-evidence\n'
+          bash scripts/tests/check-revert-evidence.test.sh
+          bash scripts/tests/lint-acceptance-tests.test.sh
+          bash scripts/tests/run-acceptance-tests.test.sh
+
+      - name: Check 4 — revert-evidence (every new/changed ac_N has a ledger row tied to it)
+        run: bash scripts/check-revert-evidence.sh
 
   # The one status to require on `main`. It always runs, passes when every job
   # succeeded or was skipped (a docs-only PR skips the Rust jobs), and fails on

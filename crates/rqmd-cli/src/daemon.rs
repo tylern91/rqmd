@@ -487,6 +487,7 @@ pub fn status_daemon(index_dir: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn signal_terminate(pid: u32) -> Result<()> {
     // SAFETY: `kill` takes two plain integers and touches no memory. `pid` came
     // from `read_pidfile`, which rejects 0, 1, this process and anything above
@@ -505,6 +506,7 @@ fn signal_terminate(_pid: u32) -> Result<()> {
 }
 
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn signal_kill(pid: u32) -> Result<()> {
     // SAFETY: `kill` takes two plain integers and touches no memory. `pid` came
     // from `read_pidfile` and was re-verified as the recorded daemon by
@@ -525,6 +527,7 @@ fn signal_kill(_pid: u32) -> Result<()> {
 /// Alive means `kill(pid, 0)` does not say ESRCH; EPERM is a live process we
 /// may not signal.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn pid_alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks that the pid exists; `kill` takes two plain
     // integers and touches no memory.
@@ -560,6 +563,7 @@ fn wait_for_gone(_pid: u32, _timeout: Duration) -> bool {
 /// When `pid` started, in unix seconds, as the OS reports it. `None` when the
 /// platform has no supported source or the process cannot be inspected.
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 pub fn process_start_time(pid: u32) -> Option<u64> {
     // SAFETY: `proc_bsdinfo` is a plain C struct of integers and byte arrays, for
     // which the all-zero bit pattern is a valid value.
@@ -582,6 +586,7 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
 /// Field 22 of `/proc/<pid>/stat` (clock ticks since boot) plus the boot time
 /// from `/proc/stat`.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 pub fn process_start_time(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let ticks = parse_stat_start_ticks(&stat)?;

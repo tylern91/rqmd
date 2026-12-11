@@ -148,6 +148,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn opt_out_env_values() {
         // Parsing is exercised through the real env reader in one test to
         // avoid racing other tests on the process environment.

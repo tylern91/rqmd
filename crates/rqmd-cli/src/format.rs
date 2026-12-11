@@ -142,6 +142,7 @@ pub fn atty_stderr() -> bool {
 
 // We link against libc via the standard library — just call isatty directly.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn libc_isatty(fd: i32) -> bool {
     unsafe extern "C" {
         fn isatty(fd: i32) -> i32;
@@ -159,6 +160,7 @@ fn libc_isatty(_fd: i32) -> bool {
 /// Terminal column count for stderr, via TIOCGWINSZ ioctl.
 /// Returns None if not a tty or the syscall fails.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 pub fn term_width() -> Option<usize> {
     #[repr(C)]
     struct Winsize {
