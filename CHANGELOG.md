@@ -6,6 +6,7 @@
 - `serde`, `serde_core` and `serde_derive` are now 1.0.228 (was 1.0.229, which crates.io yanked on 2026-12-08), so `cargo install --locked` no longer warns about them. 1.0.228 was published 2025-09-27, past the 30-day soak. `serde_json` stays 1.0.157. Only `Cargo.lock` changes. `pin-project-lite` 0.2.17 is also yanked and stays until 0.2.19 soaks on 2027-01-01; `.cargo/audit.toml` records it. Part of #330.
 
 ### Fixed
+- The MCP `query` tool no longer holds a call past its deadline while the startup model download is still running: after `RQMD_MCP_TOOL_TIMEOUT_SECS` (default 120) it returns the tool error `models are still downloading; retry shortly` and leaves the download running, so a later call works. The HTTP session idle limit is now twice that timeout plus 60 s (at least 300 s), so a long tool call is not cut at 300 s. (#331)
 - The release changelog stamper (`scripts/stamp-changelog-refs.sh`) no longer lists every commit of a large release on each bullet it cannot match to one commit. A release of more than `STAMP_MAX_FALLBACK_REFS` commits (default 5) now gets one compare link for the range on such a bullet. Listing them all made the v0.35.0 release body 184,988 characters, over GitHub's 125,000-character limit, so the Release was not created after the tag was pushed. A bullet that matches one commit scope still links that commit.
 
 ## [0.35.0] - 2026-12-10
