@@ -5,6 +5,8 @@
 # it covers an advisory whose patched release is still inside the 30-day
 # soak (CONTRIBUTING.md, "Dependency updates"), and it comes out with the
 # bump that makes the patched release resolvable.
+#
+# yanked-locked: pin-project-lite@0.2.17 | reason: no yank message; 0.2.19 fixes an unsoundness (project_replace and PinnedDrop accepted together, taiki-e/pin-project-lite#100) | move on/after: 2027-01-01 to 0.2.19 | tracked: #330
 
 # A yanked crate that is already in Cargo.lock only produces an audit warning, so
 # each one carries a line in this file, above the ignore list:
