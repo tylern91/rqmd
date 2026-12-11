@@ -1900,6 +1900,7 @@ mod tests {
     /// are gone from disk are left for the rerun.
     #[cfg(unix)]
     #[test]
+    #[allow(unsafe_code)]
     fn a_signal_stops_the_walk_before_the_next_file_and_prunes_nothing() {
         let _catch = signals::Catch::install_exiting_on_repeat();
         let index_dir = tempfile::tempdir().unwrap();
@@ -2078,6 +2079,7 @@ mod tests {
     }
 
     impl rqmd_llm::InferenceBackend for TestBackend {
+        #[allow(unsafe_code)]
         fn embed(&mut self, text: &str) -> Result<Vec<f32>> {
             std::thread::sleep(self.delay);
             self.calls += 1;

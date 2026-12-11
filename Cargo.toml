@@ -6,6 +6,11 @@ resolver = "3"
 version = "0.35.0"
 rust-version = "1.99"
 
+[workspace.lints.rust]
+# Every crate inherits this. A module that needs unsafe opts in with a narrow
+# `#[allow(unsafe_code)]` and a SAFETY comment on each block.
+unsafe_code = "deny"
+
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 undocumented_unsafe_blocks = "deny"

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- CI gate coverage: the ac-gate revert-evidence check now accepts a ledger row only when its `verified_sha` is a commit of the PR at which the changed test's body matches HEAD (`scripts/check-revert-evidence.sh`); `clippy` and `rustfmt` also run on every Linux leg, including the MSRV toolchain; `output_plain` `ac_2` and `ac_3` are reported as skipped (and fail the gate) instead of passed when no pseudo-terminal is available; the acceptance lint rejects `#[ignore]` tests and `.output()` tests that assert nothing; the llama.cpp bump gate's compare step refuses a run labelled like the reference or with a different `RQMD_FORCE_CPU` (running it stays manual); the workspace sets `unsafe_code = "deny"`, with a `#[allow(unsafe_code)]` on each function that needs unsafe. #316.
+
 ### Fixed
 - The release changelog stamper (`scripts/stamp-changelog-refs.sh`) no longer lists every commit of a large release on each bullet it cannot match to one commit. A release of more than `STAMP_MAX_FALLBACK_REFS` commits (default 5) now gets one compare link for the range on such a bullet. Listing them all made the v0.35.0 release body 184,988 characters, over GitHub's 125,000-character limit, so the Release was not created after the tag was pushed. A bullet that matches one commit scope still links that commit.
 

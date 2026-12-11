@@ -1627,6 +1627,7 @@ mod tests {
         // other. Unserialized tests in this crate can still read the environment
         // (e.g. HF_ENDPOINT, HF_TOKEN, RQMD_FORCE_CPU) on other threads while
         // `set_var` runs, so this is a test-only residual risk, not a proof.
+        #[allow(unsafe_code)]
         fn set(key: &'static str, value: &str) -> Self {
             let prev = std::env::var(key).ok();
             // SAFETY: see the comment on `set`.
@@ -1634,6 +1635,7 @@ mod tests {
             Self { key, prev }
         }
 
+        #[allow(unsafe_code)]
         fn unset(key: &'static str) -> Self {
             let prev = std::env::var(key).ok();
             // SAFETY: see the comment on `set`.
@@ -1644,6 +1646,7 @@ mod tests {
 
     impl Drop for EnvVarGuard {
         // SAFETY: see `EnvVarGuard::set` — same `#[serial]` invariant applies on drop.
+        #[allow(unsafe_code)]
         fn drop(&mut self) {
             // SAFETY: see the comment on `set`.
             unsafe {

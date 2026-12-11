@@ -318,6 +318,7 @@ struct Guard {
 }
 
 impl Guard {
+    #[allow(unsafe_code)]
     fn lock(index_dir: &Path) -> Result<Self> {
         let path = index_dir.join(GUARD_FILE_NAME);
         let file = fs::OpenOptions::new()
@@ -345,6 +346,7 @@ impl Guard {
 }
 
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn local_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: `buf` is valid for `buf.len()` bytes for the duration of the call.
@@ -362,6 +364,7 @@ fn local_hostname() -> Option<String> {
 }
 
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn pid_is_alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return true;

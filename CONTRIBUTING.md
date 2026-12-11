@@ -119,7 +119,10 @@ real `rqmd` binary via `assert_cmd`, one file per cluster (e.g.
   Rule A rejects a test function not matching `^ac_[0-9]+_`; Rule B rejects
   an `assert_cmd` result that's never interrogated (no `.success()` /
   `.failure()` / `.stdout(…)` / `.stderr(…)` chained) — the equivalent of a
-  bats `[ ]` that silently no-ops.
+  bats `[ ]` that silently no-ops; Rule C rejects an acceptance test marked
+  `#[ignore]` (the tier's gate counts an ignored test as not passed); Rule D
+  rejects a test that calls `.output()` and asserts nothing in its body.
+  `bash scripts/tests/lint-acceptance-tests.test.sh` covers every rule.
 - **Revert-ledger obligation**: any `ac_N` test added or changed must have a
   row in `crates/rqmd-cli/tests/acceptance/revert-ledger.tsv`
   (`suite<TAB>ac<TAB>verified_sha<TAB>date`), earned by actually mutating the
@@ -127,7 +130,11 @@ real `rqmd` binary via `assert_cmd`, one file per cluster (e.g.
   mutation, byte-diffing the reverted file clean against a pre-mutation
   backup, and observing the test pass again. This is not optional
   documentation — CI's `ac-gate` job checks it against `origin/main` on every
-  PR that touches the tier.
+  PR that touches the tier. A row counts for a test the PR added or edited only
+  when its `verified_sha` is a commit of this PR at which that test's body is
+  identical to its body at HEAD (`scripts/check-revert-evidence.sh`, covered by
+  `scripts/tests/check-revert-evidence.test.sh`), so a test edited after its
+  revert run needs a fresh run and a new row.
 - **Fold / Keep / Delete**: when a future PR migrates an existing unit-test
   cluster into this tier, give every original test in that cluster one of
   three verdicts, recorded in `docs/research/<date>-atdd-migration-<cluster>-cluster.md`:
@@ -272,7 +279,11 @@ nothing in the fingerprint; this gate measures whether it needed to.
    lowest one, and exits non-zero when any pair is below the threshold, when an
    id is missing or extra, or when a vector cannot be compared. The cosine,
    threshold and pairing logic has ordinary tests that need no model and run in
-   CI; the two model steps never run in CI.
+   CI; the two model steps never run in CI and stay manual (no runner holds the
+   embedding model). `engine_gate_compare` also refuses to run when its
+   `RQMD_ENGINE_GATE_LABEL` equals the reference's label (the same engine
+   compared with itself) or when `RQMD_FORCE_CPU` differs from the capture run,
+   so a mislabelled or mixed-backend comparison cannot pass.
 3. **Pass rule.** The cosine similarity of **every** old/new pair is at least
    **0.999**. One pair below it fails the gate. The mean is not enough.
 4. **If it fails.** `rqmd embed --rebuild` is the only correct upgrade path.

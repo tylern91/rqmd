@@ -429,6 +429,7 @@ fn run() -> Result<()> {
 
     // SAFETY: single-threaded — this runs at the top of main() before any
     // thread or tokio runtime is spawned, so no concurrent env access exists.
+    #[allow(unsafe_code)]
     unsafe {
         // Propagate CLI flags into env vars so BackendKind::from_env() picks them up.
         if let Some(b) = &cli.backend {
@@ -452,6 +453,7 @@ fn run() -> Result<()> {
     let rust_log_set = std::env::var("RUST_LOG").is_ok();
     // SAFETY: single-threaded — still at the top of main(), before any
     // thread or tokio runtime is spawned, so no concurrent env access exists.
+    #[allow(unsafe_code)]
     unsafe {
         if !rust_log_set {
             std::env::set_var(
@@ -470,6 +472,7 @@ fn run() -> Result<()> {
         .init();
     if cli.verbose || rust_log_set {
         // SAFETY: still single-threaded at this point in main() startup.
+        #[allow(unsafe_code)]
         unsafe {
             // Signal to library crates (e.g. rqmd-llm) that verbose mode is on so they
             // can adjust their own native-library log levels accordingly.
