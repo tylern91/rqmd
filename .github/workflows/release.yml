@@ -48,7 +48,7 @@ jobs:
       label: ${{ steps.ctx.outputs.label }}
       breaking: ${{ steps.ctx.outputs.breaking }}
       pr_number: ${{ steps.ctx.outputs.pr_number }}
-      created: ${{ steps.mark.outputs.created }}
+      created: ${{ steps.mark.outputs.created || steps.recovered.outputs.created }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -59,6 +59,15 @@ jobs:
       IN_PR_NUMBER: ${{ inputs.pr_number }}
       IN_DRY_RUN: ${{ inputs.dry_run }}
     steps:
+      - name: Refuse a manual run from a branch other than main
+        # A manual run tags and publishes the HEAD of the branch it runs on.
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::release runs only from main; this run is on $REF"
+          exit 1
+
       - name: Mint release token from GitHub App
         id: app-token
         uses: actions/create-github-app-token@v3
@@ -75,6 +84,9 @@ jobs:
         with:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
+          # The merge commit on main, not the PR merge ref, so the tag lands on
+          # the commit that was merged.
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
 
       - name: Resolve release context
         # Normalizes both trigger shapes into one set of outputs. Pre-1.0,
@@ -115,24 +127,63 @@ jobs:
           printf 'pr_number=%s\n' "$pr_number" >> "$GITHUB_OUTPUT"
           printf 'dry_run=%s\n'   "$dry_run"   >> "$GITHUB_OUTPUT"
 
+      - name: Detect an interrupted release
+        # A run that died after pushing the tag leaves a version tag on this
+        # commit and no Release. Finish that release under the same tag rather
+        # than computing a new version.
+        id: resume
+        run: bash scripts/release-state.sh state HEAD >> "$GITHUB_OUTPUT"
+
       - name: Compute next version
         id: ver
+        env:
+          RESUME_TAG: ${{ steps.resume.outputs.tag }}
+          RESUME_PREV: ${{ steps.resume.outputs.prev }}
         run: |
           set -euo pipefail
-          latest="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1)"
-          next="$(bash scripts/bump-version.sh "$latest" "${{ steps.ctx.outputs.label }}")"
+          if [ -n "$RESUME_TAG" ]; then
+            latest="$RESUME_PREV"
+            next="$RESUME_TAG"
+          else
+            latest="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1)"
+            next="$(bash scripts/bump-version.sh "$latest" "${{ steps.ctx.outputs.label }}")"
+          fi
           printf 'latest=%s\n' "$latest" >> "$GITHUB_OUTPUT"
           printf 'next=%s\n'   "$next"   >> "$GITHUB_OUTPUT"
 
       - name: Idempotency guard
+        # skip=true ends the normal path. A tag with no Release is not a
+        # finished release: recover=true makes the next step create it.
         id: guard
+        env:
+          RESUME_STATE: ${{ steps.resume.outputs.state }}
         run: |
-          if git rev-parse "${{ steps.ver.outputs.next }}" >/dev/null 2>&1; then
-            echo "::notice::Tag ${{ steps.ver.outputs.next }} already exists — skipping release"
-            printf 'skip=true\n' >> "$GITHUB_OUTPUT"
+          recover=false
+          if [ "$RESUME_STATE" = "release-missing" ]; then
+            echo "::warning::Tag ${{ steps.ver.outputs.next }} exists without a Release — creating the Release"
+            recover=true
+            skip=true
+          elif git rev-parse "${{ steps.ver.outputs.next }}" >/dev/null 2>&1; then
+            echo "::notice::Tag ${{ steps.ver.outputs.next }} already released or on another commit — skipping release"
+            skip=true
           else
-            printf 'skip=false\n' >> "$GITHUB_OUTPUT"
+            skip=false
           fi
+          printf 'skip=%s\nrecover=%s\n' "$skip" "$recover" >> "$GITHUB_OUTPUT"
+
+      - name: Create the missing Release for an already-pushed tag
+        id: recovered
+        if: steps.guard.outputs.recover == 'true' && steps.ctx.outputs.dry_run != 'true'
+        run: |
+          set -euo pipefail
+          tag="${{ steps.ver.outputs.next }}"
+          bash scripts/release-state.sh notes "$tag" > /tmp/RELEASE_BODY.md
+          gh release create "$tag" \
+            --title "$tag" \
+            --notes-file /tmp/RELEASE_BODY.md \
+            --latest \
+            --verify-tag
+          printf 'created=true\n' >> "$GITHUB_OUTPUT"
 
       - name: Assert workspace version matches the tag about to be cut
         # Catches the class of bug where "latest tag" (used to compute next
@@ -251,11 +302,14 @@ jobs:
           printf 'allow-loopback-pinentry\n' >> ~/.gnupg/gpg-agent.conf
           printf 'pinentry-mode loopback\n'  >> ~/.gnupg/gpg.conf
           gpgconf --kill gpg-agent
-          if ! printf '%s' "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --sign -o /dev/null <(printf 'test'); then
-            echo "::error::Test sign failed — GPG_PASSPHRASE does not unlock the imported key, or GPG_KEY_ID doesn't match it."
+          # Sign with the configured key id so a mismatch fails here, not at tag time.
+          sign_key=()
+          if [ -n "${GPG_KEY_ID:-}" ]; then sign_key=(--local-user "$GPG_KEY_ID"); fi
+          if ! printf '%s' "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 "${sign_key[@]}" --sign -o /dev/null <(printf 'test'); then
+            echo "::error::Test sign failed — GPG_PASSPHRASE does not unlock the key, or GPG_KEY_ID is not among the imported keys."
             echo "::error::  imported secret keys:"
             gpg --list-secret-keys --keyid-format=long | grep -E '^sec' || echo "::error::  (none imported)"
-            echo "::error::  GPG_KEY_ID secret: $GPG_KEY_ID"
+            echo "::error::  GPG_KEY_ID secret: ${GPG_KEY_ID:-}"
             exit 1
           fi
           git config user.signingkey "$GPG_KEY_ID"
