@@ -16,6 +16,9 @@ use axum::{
     routing::get,
 };
 use http_body::{Frame, SizeHint};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder as AutoBuilder;
+use hyper_util::service::TowerToHyperService;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -24,7 +27,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::timeout::RequestBodyTimeoutLayer;
 
 type McpHttpService = StreamableHttpService<RqmdServer, LocalSessionManager>;
 
@@ -35,6 +40,35 @@ type McpHttpService = StreamableHttpService<RqmdServer, LocalSessionManager>;
 /// several large documents' worth of request framing while staying far below
 /// what would let a handful of concurrent requests exhaust host memory.
 const MAX_MCP_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Bounds on what one peer can hold open. They apply to every bind, loopback
+/// or not, and are generous enough that no ordinary client reaches them.
+#[derive(Clone, Copy, Debug)]
+struct HttpLimits {
+    /// Open TCP connections; one over the cap is closed on accept. Bounds file
+    /// descriptors and per-connection memory.
+    max_connections: usize,
+    /// `/mcp` requests being answered at once; one over the cap gets a 503.
+    /// `/health` is outside it, so a flood of tool calls cannot hide the
+    /// server from `rqmd mcp status`.
+    max_in_flight: usize,
+    /// Time a client has to finish sending a request's headers, on a new or a
+    /// kept-alive connection. Closes a connection that trickles them.
+    header_timeout: Duration,
+    /// Longest pause allowed between two chunks of a request body.
+    body_idle_timeout: Duration,
+}
+
+impl Default for HttpLimits {
+    fn default() -> Self {
+        Self {
+            max_connections: 512,
+            max_in_flight: 64,
+            header_timeout: Duration::from_secs(10),
+            body_idle_timeout: Duration::from_secs(30),
+        }
+    }
+}
 
 /// Default `RQMD_MODEL_IDLE_TTL` in seconds — how long a GGUF model may sit
 /// unused before the periodic sweep releases it. `0` disables the sweep.
@@ -157,23 +191,56 @@ async fn track_activity(
     if !held {
         return response;
     }
+    hold_until_finished(response, busy)
+}
+
+/// Keep `guard` alive until the response body is finished or dropped.
+fn hold_until_finished<G: Send + Unpin + 'static>(response: Response, guard: G) -> Response {
     let (parts, body) = response.into_parts();
     Response::from_parts(
         parts,
         Body::new(Held {
             body,
-            busy: Some(busy),
+            guard: Some(guard),
         }),
     )
 }
 
-/// Response body that keeps its request in progress until the body is finished or dropped.
-struct Held {
-    body: Body,
-    busy: Option<Busy>,
+/// Answer 503 to a `/mcp` request while `max_in_flight` of them are already
+/// being answered. A POST holds its slot until its response stream ends; a GET
+/// event stream lives as long as the client keeps it and holds none.
+async fn limit_in_flight(
+    State(slots): State<Arc<Semaphore>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !is_mcp_path(req.uri().path()) {
+        return next.run(req).await;
+    }
+    let Ok(slot) = slots.try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(axum::http::header::RETRY_AFTER, "1")],
+            "too many requests in progress",
+        )
+            .into_response();
+    };
+    let held = req.method() == Method::POST;
+    let response = next.run(req).await;
+    if held {
+        hold_until_finished(response, slot)
+    } else {
+        response
+    }
 }
 
-impl HttpBody for Held {
+/// Response body that keeps its guard alive until the body is finished or dropped.
+struct Held<G> {
+    body: Body,
+    guard: Option<G>,
+}
+
+impl<G: Unpin> HttpBody for Held<G> {
     type Data = Bytes;
     type Error = axum::Error;
 
@@ -183,7 +250,7 @@ impl HttpBody for Held {
     ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
         let polled = Pin::new(&mut self.body).poll_frame(cx);
         if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
-            self.busy = None;
+            self.guard = None;
         }
         polled
     }
@@ -299,6 +366,7 @@ async fn enforce_host_allowlist(
     }
 }
 
+#[cfg(test)]
 fn build_router(
     mcp_service: McpHttpService,
     allowed_hosts: Vec<String>,
@@ -306,8 +374,36 @@ fn build_router(
     index_dir: String,
     activity: Arc<Activity>,
 ) -> Router {
+    build_router_with(
+        mcp_service,
+        allowed_hosts,
+        pid,
+        index_dir,
+        activity,
+        HttpLimits::default(),
+    )
+}
+
+/// The in-flight cap and the body-idle timeout, wrapped around `router`.
+fn with_request_limits(router: Router, limits: HttpLimits) -> Router {
+    router
+        .layer(middleware::from_fn_with_state(
+            Arc::new(Semaphore::new(limits.max_in_flight)),
+            limit_in_flight,
+        ))
+        .layer(RequestBodyTimeoutLayer::new(limits.body_idle_timeout))
+}
+
+fn build_router_with(
+    mcp_service: McpHttpService,
+    allowed_hosts: Vec<String>,
+    pid: u32,
+    index_dir: String,
+    activity: Arc<Activity>,
+    limits: HttpLimits,
+) -> Router {
     let allowed_hosts = Arc::new(allowed_hosts);
-    Router::new()
+    let routes = Router::new()
         .route("/health", get(health))
         .route(
             "/health/daemon",
@@ -317,7 +413,8 @@ fn build_router(
             }),
         )
         .nest_service("/mcp", mcp_service)
-        .layer(middleware::from_fn_with_state(activity, track_activity))
+        .layer(middleware::from_fn_with_state(activity, track_activity));
+    with_request_limits(routes, limits)
         .layer(RequestBodyLimitLayer::new(MAX_MCP_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             allowed_hosts,
@@ -325,7 +422,88 @@ fn build_router(
         ))
 }
 
-/// Wait for ctrl-c or SIGTERM so `axum::serve` can shut down gracefully
+/// Accept connections on `listener` and serve `router` on them until
+/// `shutdown` completes, then let open connections finish. Unlike
+/// `axum::serve` this enforces `limits.header_timeout` (hyper ignores it
+/// without a timer) and `limits.max_connections`.
+async fn serve_router(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    limits: HttpLimits,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    let slots = Arc::new(Semaphore::new(limits.max_connections));
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let mut connections = tokio::task::JoinSet::new();
+    tokio::pin!(shutdown);
+    loop {
+        let stream = tokio::select! {
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(err) => {
+                    // Typically file-descriptor exhaustion; back off instead of spinning.
+                    eprintln!("[rqmd-mcp] accept failed: {err}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+        };
+        while connections.try_join_next().is_some() {}
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
+        let service = TowerToHyperService::new(router.clone());
+        let mut stop = stop_rx.clone();
+        connections.spawn(async move {
+            let _slot = slot;
+            // The auto builder reads the first bytes to pick HTTP/1 or HTTP/2
+            // before any hyper timer runs, so bound that phase here.
+            let detected =
+                tokio::time::timeout(limits.header_timeout, protocol_detectable(&stream)).await;
+            if !matches!(detected, Ok(true)) {
+                return;
+            }
+            let mut builder = AutoBuilder::new(TokioExecutor::new());
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(limits.header_timeout);
+            builder
+                .http2()
+                .timer(TokioTimer::new())
+                .keep_alive_interval(Some(limits.body_idle_timeout));
+            let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
+            tokio::pin!(connection);
+            tokio::select! {
+                _ = connection.as_mut() => return,
+                _ = stop.changed() => connection.as_mut().graceful_shutdown(),
+            }
+            let _ = connection.await;
+        });
+    }
+    let _ = stop_tx.send(true);
+    while connections.join_next().await.is_some() {}
+    Ok(())
+}
+
+/// Wait until the peeked bytes are enough to tell HTTP/1 from the HTTP/2
+/// preface, the same test the auto builder makes. Returns false when the
+/// client closes first.
+async fn protocol_detectable(stream: &tokio::net::TcpStream) -> bool {
+    const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    let mut buf = [0u8; 24];
+    loop {
+        match stream.peek(&mut buf).await {
+            Ok(0) | Err(_) => return false,
+            Ok(n) if n == PREFACE.len() || buf[..n] != PREFACE[..n] => return true,
+            Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+}
+
+/// Wait for ctrl-c or SIGTERM so `serve_router` can shut down gracefully
 /// instead of leaving the daemon as an orphan that never returns from
 /// `serve()` (its stdin is `/dev/null`, so there is never an EOF to catch).
 async fn shutdown_signal() {
@@ -442,6 +620,27 @@ async fn serve_http(
     idle_exit: Option<Duration>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
+    serve_http_with(
+        listener,
+        server,
+        allowed_hosts,
+        port,
+        idle_exit,
+        HttpLimits::default(),
+        shutdown,
+    )
+    .await
+}
+
+async fn serve_http_with(
+    listener: tokio::net::TcpListener,
+    server: RqmdServer,
+    allowed_hosts: Vec<String>,
+    port: u16,
+    idle_exit: Option<Duration>,
+    limits: HttpLimits,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
     let config = http_server_config(&allowed_hosts, port);
     let streams = config.cancellation_token.clone();
     let sessions = session_manager(server.tool_timeout());
@@ -466,17 +665,15 @@ async fn serve_http(
         }
     };
 
-    let router = build_router(service, allowed_hosts, pid, index_dir, activity);
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = shutdown => {}
-                _ = idle => {}
-            }
-            streams.cancel();
-        })
-        .await?;
-    Ok(())
+    let router = build_router_with(service, allowed_hosts, pid, index_dir, activity, limits);
+    serve_router(listener, router, limits, async move {
+        tokio::select! {
+            _ = shutdown => {}
+            _ = idle => {}
+        }
+        streams.cancel();
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -889,5 +1086,250 @@ mod tests {
             return;
         };
         assert!(listener.local_addr().unwrap().is_ipv6());
+    }
+
+    mod limits {
+        use super::*;
+        use axum::body::Bytes;
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        fn tight() -> HttpLimits {
+            HttpLimits {
+                max_connections: 64,
+                max_in_flight: 2,
+                header_timeout: Duration::from_millis(200),
+                body_idle_timeout: Duration::from_millis(200),
+            }
+        }
+
+        /// Serve `router` through the real accept loop and return its port.
+        async fn serve(router: Router, limits: HttpLimits) -> u16 {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(serve_router(
+                listener,
+                with_request_limits(router, limits),
+                limits,
+                std::future::pending(),
+            ));
+            port
+        }
+
+        /// `/mcp` answers once the test adds a permit to `gate`; `started`
+        /// counts the requests that reached the handler.
+        fn gated_router(gate: Arc<Semaphore>, started: Arc<AtomicUsize>) -> Router {
+            Router::new()
+                .route(
+                    "/mcp",
+                    post(move |body: Bytes| {
+                        let gate = gate.clone();
+                        let started = started.clone();
+                        async move {
+                            started.fetch_add(1, Ordering::SeqCst);
+                            gate.acquire().await.unwrap().forget();
+                            format!("read {}", body.len())
+                        }
+                    }),
+                )
+                .route("/health", get(|| async { "ok" }))
+        }
+
+        async fn health_within(port: u16, limit: Duration) -> StatusCode {
+            let url = format!("http://127.0.0.1:{port}/health");
+            let resp = tokio::time::timeout(limit, reqwest::get(url))
+                .await
+                .expect("/health did not answer in time")
+                .unwrap();
+            StatusCode::from_u16(resp.status().as_u16()).unwrap()
+        }
+
+        async fn wait_for(started: &AtomicUsize, n: usize) {
+            for _ in 0..200 {
+                if started.load(Ordering::SeqCst) >= n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!(
+                "only {} requests reached the handler",
+                started.load(Ordering::SeqCst)
+            );
+        }
+
+        async fn post_status(port: u16) -> u16 {
+            reqwest::Client::new()
+                .post(format!("http://127.0.0.1:{port}/mcp"))
+                .body("x")
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+
+        #[tokio::test]
+        async fn requests_past_the_in_flight_cap_get_503_and_health_still_answers() {
+            let gate = Arc::new(Semaphore::new(0));
+            let started = Arc::new(AtomicUsize::new(0));
+            let port = serve(gated_router(gate.clone(), started.clone()), tight()).await;
+
+            let held: Vec<_> = (0..2).map(|_| tokio::spawn(post_status(port))).collect();
+            wait_for(&started, 2).await;
+
+            let over_cap = tokio::time::timeout(Duration::from_secs(2), post_status(port))
+                .await
+                .expect("the over-cap request was queued instead of rejected");
+            assert_eq!(over_cap, 503);
+            assert_eq!(
+                health_within(port, Duration::from_secs(1)).await,
+                StatusCode::OK
+            );
+
+            gate.add_permits(3);
+            for h in held {
+                assert_eq!(h.await.unwrap(), 200);
+            }
+            assert_eq!(post_status(port).await, 200, "slots are released");
+        }
+
+        #[tokio::test]
+        async fn a_client_that_trickles_its_headers_is_disconnected() {
+            let port = serve(
+                gated_router(Arc::new(Semaphore::new(0)), Arc::new(AtomicUsize::new(0))),
+                tight(),
+            )
+            .await;
+            let mut slow = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            slow.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+                .await
+                .unwrap();
+
+            assert_eq!(
+                health_within(port, Duration::from_secs(1)).await,
+                StatusCode::OK
+            );
+            let mut rest = Vec::new();
+            tokio::time::timeout(Duration::from_secs(3), slow.read_to_end(&mut rest))
+                .await
+                .expect("the server kept a half-sent request open")
+                .ok();
+        }
+
+        #[tokio::test]
+        async fn a_silent_or_half_preface_client_is_disconnected() {
+            let port = serve(
+                gated_router(Arc::new(Semaphore::new(0)), Arc::new(AtomicUsize::new(0))),
+                tight(),
+            )
+            .await;
+            let mut silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let mut half = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            half.write_all(b"PRI * HTTP/2.0\r\n").await.unwrap();
+
+            for client in [&mut silent, &mut half] {
+                let mut rest = Vec::new();
+                tokio::time::timeout(Duration::from_secs(3), client.read_to_end(&mut rest))
+                    .await
+                    .expect("the server kept a connection that never chose a protocol")
+                    .ok();
+            }
+            assert_eq!(
+                health_within(port, Duration::from_secs(1)).await,
+                StatusCode::OK
+            );
+        }
+
+        #[tokio::test]
+        async fn a_stalled_request_body_is_cut_off_and_frees_its_slot() {
+            let gate = Arc::new(Semaphore::new(100));
+            let started = Arc::new(AtomicUsize::new(0));
+            let limits = HttpLimits {
+                max_in_flight: 1,
+                ..tight()
+            };
+            let port = serve(gated_router(gate, started), limits).await;
+
+            let mut slow = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            slow.write_all(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\nabcde",
+            )
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(
+                post_status(port).await,
+                503,
+                "the stalled body holds the slot"
+            );
+
+            let mut reply = Vec::new();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let mut buf = [0u8; 256];
+                loop {
+                    match slow.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            reply.extend_from_slice(&buf[..n]);
+                            if reply.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("the stalled body was never cut off");
+            assert!(
+                !reply.starts_with(b"HTTP/1.1 200"),
+                "{}",
+                String::from_utf8_lossy(&reply)
+            );
+            assert_eq!(post_status(port).await, 200);
+        }
+
+        #[tokio::test]
+        async fn connections_past_the_cap_are_closed() {
+            let limits = HttpLimits {
+                max_connections: 2,
+                header_timeout: Duration::from_secs(30),
+                ..tight()
+            };
+            let port = serve(
+                gated_router(Arc::new(Semaphore::new(0)), Arc::new(AtomicUsize::new(0))),
+                limits,
+            )
+            .await;
+            let mut open = Vec::new();
+            for _ in 0..2 {
+                open.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let mut extra = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let mut buf = [0u8; 8];
+            let n = tokio::time::timeout(Duration::from_secs(2), extra.read(&mut buf))
+                .await
+                .expect("the over-cap connection was kept open");
+            assert!(matches!(n, Ok(0) | Err(_)));
+
+            drop(open);
+            for _ in 0..50 {
+                if let Ok(Ok(resp)) = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    reqwest::get(format!("http://127.0.0.1:{port}/health")),
+                )
+                .await
+                    && resp.status().is_success()
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("connection slots were not released");
+        }
     }
 }
