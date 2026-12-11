@@ -31,5 +31,6 @@ mod status_cost;
 mod unknown_collection;
 mod update_exclude;
 mod update_skip;
+mod vectors;
 mod walk_filters;
 mod watch;

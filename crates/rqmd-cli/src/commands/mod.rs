@@ -10,4 +10,5 @@ pub mod query;
 pub mod refresh;
 pub mod similar;
 pub mod unlock;
+pub mod vectors;
 pub mod watch;
