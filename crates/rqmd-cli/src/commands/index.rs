@@ -304,7 +304,7 @@ fn print_status_tips(conn: &Connection, cols: &[Collection]) {
 /// already have been evicted from the in-memory index by the caller (via
 /// `Store::evict_hnsw_vectors`, using vids captured before this deletes the DB's
 /// only record of them) — that eviction is persisted by the `s.flush()` below.
-fn checkpoint(
+pub(crate) fn checkpoint(
     s: &mut rqmd_core::Store,
     pending: &mut Vec<PendingVectorMeta>,
     pending_deletes: &mut HashSet<String>,
@@ -3088,5 +3088,66 @@ mod tests {
         );
         assert!(db::hash_has_any_vector(&s.db, &note), "others kept");
         assert!(s.hnsw_size() < hnsw_before, "evicted from HNSW too");
+    }
+    /// AC-3: after an import, the fast path sees nothing pending, an embed
+    /// pass encodes no chunk, the usearch file holds exactly the rows'
+    /// vectors, and a vector search returns the imported document.
+    #[test]
+    fn ac_3_import_leaves_embed_nothing_to_encode_and_search_finds_the_document() {
+        use crate::commands::vectors::{export_bundle, import_bundle};
+        let body = sectioned_note(2, ORIGINAL_TAIL);
+        let a = EmbedFixture::new(&body);
+        a.update();
+        a.embed();
+        assert!(!a.take_encoded().is_empty(), "index A encodes its chunks");
+        let identity = rqmd_llm::EmbedIdentity {
+            backend_kind: "unspecified".into(),
+            model: rqmd_llm::BackendKind::from_env().default_embed_model_name(),
+            context_size: 0,
+        };
+        let out = tempfile::tempdir().unwrap();
+        let bundle = out.path().join("bundle.sqlite");
+        export_bundle(a.index_dir.path(), &bundle, None, &identity).unwrap();
+
+        let b = EmbedFixture::new(&body);
+        b.update();
+        {
+            let mut s = store::open_store_no_backend(b.index_dir.path(), false).unwrap();
+            s.rename_collection("c", "other").unwrap();
+        }
+        import_bundle(b.index_dir.path(), &bundle, &identity).unwrap();
+
+        let s = b.store();
+        let pending = embed_exclusion::pending_embed_count(
+            &s.db,
+            &store::expected_fingerprint(),
+            &store::expected_ast_fingerprints(),
+        )
+        .unwrap();
+        assert_eq!(pending, 0, "the embed fast path has nothing to do");
+        b.embed();
+        assert!(b.take_encoded().is_empty(), "no chunk is encoded");
+        let s = b.store();
+        let rows: i64 =
+            s.db.query_row("SELECT COUNT(*) FROM content_vectors", [], |r| r.get(0))
+                .unwrap();
+        assert!(rows >= 1);
+        assert_eq!(s.hnsw_size() as i64, rows);
+
+        let backend = CountingBackend {
+            model: identity.model.clone(),
+            encoded: EncodedLog::default(),
+        };
+        let mut s = rqmd_core::Store::open(
+            store::store_config(b.index_dir.path(), true),
+            Box::new(backend),
+        )
+        .unwrap();
+        let hits = s.search_vec("closing remark", 5, None).unwrap();
+        assert!(
+            hits.iter().any(|h| h.file.contains("other/note.md")),
+            "search returns the imported document: {:?}",
+            hits.iter().map(|h| &h.file).collect::<Vec<_>>()
+        );
     }
 }

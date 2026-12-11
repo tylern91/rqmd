@@ -5,6 +5,9 @@
 ### Changed
 - CI gate coverage: the ac-gate revert-evidence check now accepts a ledger row only when its `verified_sha` is a commit of the PR at which the changed test's body matches HEAD (`scripts/check-revert-evidence.sh`); `clippy` and `rustfmt` also run on every Linux leg, including the MSRV toolchain; `output_plain` `ac_2` and `ac_3` are reported as skipped (and fail the gate) instead of passed when no pseudo-terminal is available; the acceptance lint rejects `#[ignore]` tests and `.output()` tests that assert nothing; the llama.cpp bump gate's compare step refuses a run labelled like the reference or with a different `RQMD_FORCE_CPU` (running it stays manual); the workspace sets `unsafe_code = "deny"`, with a `#[allow(unsafe_code)]` on each function that needs unsafe. #316.
 
+### Added
+- `rqmd vectors export <file> [-c collection]` and `rqmd vectors import <file>` move embeddings between indexes that hold the same documents, so a second machine no longer embeds them again. The bundle is a SQLite file keyed by content hash that holds no path, collection name or vid. Import loads no model, takes the index lock, checks the whole bundle (format version, dimension, backend, model, context size, fingerprint, reuse keys, and the chunks the local text produces) before writing the first vector, and skips documents that are not indexed or are already embedded here. (#322)
+
 ### Security
 - The HTTP MCP server now bounds what one peer can hold open, on every bind: at most 512 connections, 64 `/mcp` requests in progress (a request over the cap gets `503`), 10 s to send request headers and 30 s between request body chunks. `/health` stays outside the request cap, so a flood of tool calls or a slow client cannot stall `rqmd mcp status`. `docs/MCP.md` now also states what the Host allowlist accepts for a non-loopback bind and that the server has no authentication (#318).
 

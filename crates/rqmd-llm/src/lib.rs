@@ -1426,6 +1426,17 @@ pub enum BackendKind {
     Ort,
 }
 
+/// What decides whether one stored embedding can stand in for another: the
+/// engine family, the model and the input window. Reported by a running
+/// backend through `InferenceBackend`, and by [`BackendKind::embed_identity`]
+/// without loading one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbedIdentity {
+    pub backend_kind: String,
+    pub model: String,
+    pub context_size: usize,
+}
+
 impl BackendKind {
     pub fn from_env() -> Self {
         match std::env::var("RQMD_INFERENCE_BACKEND")
@@ -1436,6 +1447,21 @@ impl BackendKind {
             #[cfg(feature = "ort-backend")]
             "ort" => Self::Ort,
             _ => Self::Llama,
+        }
+    }
+
+    /// The identity `create_backend`'s default config would report through
+    /// `InferenceBackend`, without downloading or constructing anything.
+    pub fn embed_identity(&self) -> EmbedIdentity {
+        let (backend_kind, context_size) = match self {
+            BackendKind::Llama => ("llama", EMBED_CONTEXT_SIZE),
+            #[cfg(feature = "ort-backend")]
+            BackendKind::Ort => ("ort", OrtConfig::default().max_seq_len),
+        };
+        EmbedIdentity {
+            backend_kind: backend_kind.to_string(),
+            model: self.default_embed_model_name(),
+            context_size,
         }
     }
 
