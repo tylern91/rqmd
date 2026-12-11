@@ -142,6 +142,44 @@ document. Treat `--host 0.0.0.0` (or any other non-loopback address) plus
 `--allow-non-loopback` as production-network-exposure, not a convenience
 flag. See [SECURITY.md](../SECURITY.md) for the full security posture.
 
+**There is no authentication, so a non-loopback bind needs a network-level control** in front of
+it: a firewall or security group that admits only trusted peers, a private network or VPN, or a
+reverse proxy that authenticates and terminates TLS. Nothing in rqmd stops a peer that can reach the
+port.
+
+### Host allowlist
+
+Every request, `/health` included, must name a host the server accepts, or it gets
+`403 host not allowed`. The accepted hosts are `localhost`, `127.0.0.1` and the exact value of
+`--host` (an IPv6 literal in its bracketed form). The port may follow. The check is a guard against
+DNS rebinding from a browser on the same machine, not an access control: any client can write any
+`Host` header.
+
+With `--host 0.0.0.0` the list is `localhost`, `127.0.0.1` and `0.0.0.0`, so a remote client
+addressing `http://203.0.113.7:8181/mcp` or `http://build-box.internal:8181/mcp` is refused,
+because neither string is in the list. To serve
+remote clients, bind with `--host` set to the address or name the clients will use (for example
+`--host build-box.internal`, or `--host 203.0.113.7`), or have a reverse proxy rewrite `Host` to
+one of the accepted values. The list cannot be extended any other way.
+
+### Connection and request limits
+
+These apply to every bind, loopback or not, and are fixed (no environment overrides):
+
+| Limit | Value | When it is hit |
+|---|---|---|
+| Open connections | 512 | A new connection over the cap is closed immediately. |
+| `/mcp` requests in progress | 64 | A request over the cap gets `503` with `Retry-After: 1`. A POST counts until its response stream ends; a GET event stream does not count. |
+| Time to send request headers | 10 s | The connection is closed. Applies to a new connection (including one that has not yet sent enough bytes to tell HTTP/1.1 from the HTTP/2 preface) and to a kept-alive HTTP/1.1 one waiting for its next request. |
+| HTTP/2 keep-alive ping | every 30 s | A cleartext HTTP/2 connection whose peer stops answering pings is closed. An HTTP/2 client that answers pings can keep an idle connection open. |
+| Pause between request body chunks | 30 s | The request fails and its slot is released. |
+| Request body size | 4 MiB | `413`. |
+
+`/health` and `/health/daemon` are outside the in-progress cap, so `rqmd mcp status` still
+answers while tool calls are saturated. A flood of connections can still fill the connection cap;
+the header timeout reaps idle ones within 10 s. The limits bound what one peer can hold, they do
+not replace a network-level control.
+
 ## Concurrency
 
 `search`, `get`, `multi_get` and `status` are served from a small pool of
