@@ -123,6 +123,7 @@ pub fn run_mcp_stop(index_dir: &Path, force: bool) -> Result<()> {
     daemon::stop_daemon(index_dir, force)
 }
 
+#[allow(unsafe_code)]
 fn spawn_daemon(
     index_dir: &Path,
     host: &str,

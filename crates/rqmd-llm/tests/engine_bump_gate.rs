@@ -19,7 +19,10 @@
 //!   cargo test -p rqmd-llm --test engine_bump_gate -- --ignored --nocapture engine_gate_compare
 //! ```
 //!
-//! The cosine, threshold and pairing logic is plain code with ordinary tests that need no model,
+//! The compare step also refuses a run labelled like the reference, or with a different
+//! `RQMD_FORCE_CPU`. Running the two ignored tests stays manual: no CI runner holds the model.
+//!
+//! The cosine, threshold, pairing and run-comparability logic is plain code with ordinary tests that need no model,
 //! so CI covers it. Nothing here touches the index, the fingerprint or any runtime path.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -209,6 +212,30 @@ fn force_cpu() -> bool {
         .unwrap_or(false)
 }
 
+/// Refuse a comparison that cannot measure an engine change: the same label on both sides is the
+/// same engine compared with itself, and a different `force_cpu` setting measures GPU against CPU
+/// rather than old against new.
+fn check_runs_are_comparable(
+    reference_label: &str,
+    reference_force_cpu: bool,
+    current_label: &str,
+    current_force_cpu: bool,
+) -> Result<(), String> {
+    if reference_label == current_label {
+        return Err(format!(
+            "both runs are labelled {current_label:?}; set {ENV_LABEL} to a different label on each \
+             engine, or the comparison measures one engine against itself"
+        ));
+    }
+    if reference_force_cpu != current_force_cpu {
+        return Err(format!(
+            "the reference was captured with force_cpu={reference_force_cpu} and this run has \
+             force_cpu={current_force_cpu}; run both on the same backend (RQMD_FORCE_CPU)"
+        ));
+    }
+    Ok(())
+}
+
 /// Embed every sample as a passage and as a query with the backend this build links.
 fn embed_sample(backend: &mut LlamaCppBackend) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
@@ -300,6 +327,9 @@ fn engine_gate_compare() -> Result<()> {
         reference.schema
     );
 
+    check_runs_are_comparable(&reference.label, reference.force_cpu, &label(), force_cpu())
+        .map_err(anyhow::Error::msg)?;
+
     let mut backend = new_backend()?;
     ensure!(
         reference.embed_model == backend.embed_model_name(),
@@ -351,6 +381,20 @@ mod logic {
             id: id.to_string(),
             vector: vector.to_vec(),
         }
+    }
+
+    #[test]
+    fn comparison_needs_a_different_label_on_each_side() {
+        assert!(check_runs_are_comparable("llama-old", false, "llama-new", false).is_ok());
+        let err = check_runs_are_comparable("llama-old", false, "llama-old", false).unwrap_err();
+        assert!(err.contains("different label"), "{err}");
+    }
+
+    #[test]
+    fn comparison_needs_the_same_force_cpu_on_both_sides() {
+        let err = check_runs_are_comparable("llama-old", true, "llama-new", false).unwrap_err();
+        assert!(err.contains("force_cpu"), "{err}");
+        assert!(check_runs_are_comparable("llama-old", true, "llama-new", true).is_ok());
     }
 
     #[test]

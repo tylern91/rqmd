@@ -12,6 +12,11 @@
 # default pretty format instead, which prints one
 # `test <suite>::<name> ... ok|FAILED|ignored` line per test.
 #
+# A test that cannot run in this environment (no pseudo-terminal, say) passes
+# in libtest, which has no skip result. Such a test records itself by writing a
+# file named after the test into the directory in RQMD_AC_SKIP_DIR, and this
+# script reports it as "skipped", which the ac-gate's all-passed check rejects.
+#
 # Usage: run-acceptance-tests.sh [path-to-repo-root]
 # Output: <root>/acceptance.json (gitignored — a build artifact, not source)
 set -Eeuo pipefail
@@ -19,7 +24,9 @@ set -Eeuo pipefail
 root="${1:-.}"
 out="${root}/acceptance.json"
 run_log="$(mktemp)"
-trap 'rm -f "$run_log"' EXIT
+skip_dir="$(mktemp -d)"
+trap 'rm -rf "$run_log" "$skip_dir"' EXIT
+export RQMD_AC_SKIP_DIR="$skip_dir"
 
 # `cargo test` exits non-zero on any failing test — capture the log first,
 # decide pass/fail from the parsed ledger, not from this exit code alone.
@@ -45,7 +52,10 @@ fi
     name="$(printf '%s\n' "$line" | sed -E 's/^test ([a-zA-Z0-9_:]+) \.\.\. .*/\1/')"
     state_raw="$(printf '%s\n' "$line" | sed -E 's/^test [a-zA-Z0-9_:]+ \.\.\. (ok|FAILED|ignored)$/\1/')"
     case "$state_raw" in
-      ok) state="passed" ;;
+      ok)
+        state="passed"
+        [[ -e "$skip_dir/$name" ]] && state="skipped"
+        ;;
       FAILED) state="failed" ;;
       ignored) state="ignored" ;;
       *) state="unknown" ;;

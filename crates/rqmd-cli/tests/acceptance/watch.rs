@@ -48,6 +48,7 @@ struct Watch {
 }
 
 impl Watch {
+    #[allow(unsafe_code)]
     fn start(index_dir: &Path, extra: &[&str]) -> Self {
         let program = assert_cmd::Command::cargo_bin("rqmd").expect("rqmd binary");
         let mut command = Command::new(program.get_program());
@@ -158,6 +159,7 @@ impl Watch {
         self.exited()
     }
 
+    #[allow(unsafe_code)]
     fn signal(&self, signal: i32) {
         let pid = i32::try_from(self.child.id()).expect("pid");
         // SAFETY: plain syscall on the rqmd child this test spawned.

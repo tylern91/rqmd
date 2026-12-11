@@ -16,6 +16,13 @@
 # `.stderr(...)` chained, or discarded via `let _ = ...assert...`) is a
 # test that runs the binary and checks nothing.
 #
+# Rule C — no ignored tests: an `#[ignore]` acceptance test never runs in the
+# gate, so it proves nothing while still counting as a test on disk.
+#
+# Rule D — vacuous `.output()`: a test whose body calls `.output()` and
+# contains no assertion (`assert*!`, `.assert()`, `panic!`) ran the binary and
+# checked nothing.
+#
 # Usage: lint-acceptance-tests.sh [path-to-repo-root]
 set -Eeuo pipefail
 
@@ -92,6 +99,44 @@ while IFS= read -r -d '' file; do
       fail=1
     fi
   done < <(grep -n '\.assert()' "$file" || true)
+
+  # Rule C: an ignored acceptance test.
+  while IFS=: read -r fline _; do
+    printf '%s:%s:IGNORED: acceptance tests must not be #[ignore]d\n' "$file" "$fline" >&2
+    fail=1
+  done < <(grep -nE '^[[:space:]]*#\[ignore' "$file" || true)
+
+  # Rule D: a test fn that calls .output() and asserts nothing in its body. A
+  # body runs from the ac_ fn line to the first closing brace at the same indent.
+  while IFS= read -r violation; do
+    printf '%s\n' "$violation" >&2
+    fail=1
+  done < <(awk '
+    function flush() {
+      if (name != "" && has_output && !has_assert) {
+        printf "%s:%d:VACUOUS: %s calls .output() but asserts nothing\n", FILENAME, start, name
+      }
+      name = ""
+    }
+    FNR == 1 { flush(); in_fn = 0 }
+    !in_fn && match($0, /^[ \t]*(pub[ \t]+)?(async[ \t]+)?fn[ \t]+ac_[0-9]+_[A-Za-z0-9_]*/) {
+      s = substr($0, RSTART, RLENGTH)
+      sub(/^.*fn[ \t]+/, "", s)
+      name = s
+      start = FNR
+      match($0, /^[ \t]*/)
+      indent = substr($0, 1, RLENGTH)
+      in_fn = 1
+      has_output = 0
+      has_assert = 0
+    }
+    in_fn {
+      if ($0 ~ /\.output\(\)/) has_output = 1
+      if ($0 ~ /assert|panic!|unreachable!/) has_assert = 1
+      if ($0 == indent "}") { in_fn = 0; flush() }
+    }
+    END { flush() }
+  ' "$file")
 done < <(find "$dir" -maxdepth 1 -name '*.rs' -print0)
 
 if [[ $fail -ne 0 ]]; then

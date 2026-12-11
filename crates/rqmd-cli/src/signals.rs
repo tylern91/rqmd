@@ -43,6 +43,7 @@ mod imp {
         target_os = "netbsd",
         target_os = "openbsd",
     ))]
+    #[allow(unsafe_code)]
     unsafe fn sender_pid(info: *const libc::siginfo_t) -> libc::pid_t {
         // SAFETY: the caller's contract; `si_pid` only reads a plain integer field.
         unsafe { info.as_ref() }.map_or(0, |info| unsafe { info.si_pid() })
@@ -58,10 +59,12 @@ mod imp {
         target_os = "netbsd",
         target_os = "openbsd",
     )))]
+    #[allow(unsafe_code)]
     unsafe fn sender_pid(_info: *const libc::siginfo_t) -> libc::pid_t {
         0
     }
 
+    #[allow(unsafe_code)]
     extern "C" fn on_signal(
         signal: libc::c_int,
         info: *mut libc::siginfo_t,
@@ -85,6 +88,7 @@ mod imp {
     }
 
     impl Outer {
+        #[allow(unsafe_code)]
         fn install() -> Self {
             let owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
             RECEIVED.store(0, Ordering::SeqCst);
@@ -126,6 +130,7 @@ mod imp {
     }
 
     impl Drop for Outer {
+        #[allow(unsafe_code)]
         fn drop(&mut self) {
             for (signal, old) in &self.previous {
                 // SAFETY: `old` is the action `sigaction` reported for this signal.
@@ -227,6 +232,7 @@ mod imp {
         }
 
         #[test]
+        #[allow(unsafe_code)]
         fn the_handler_records_the_pid_that_sent_the_signal() {
             let _guard = Catch::install();
             // SAFETY: plain call; SIGHUP is caught by the guard above. `raise` aims

@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 use super::helpers::{fixture_collection, rqmd};
 
+#[allow(unsafe_code)]
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only probes for existence.
     unsafe { libc::kill(pid, 0) == 0 }
@@ -40,6 +41,7 @@ struct Cleanup {
 }
 
 impl Drop for Cleanup {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         let _ = self.rqmd.kill();
         let _ = self.rqmd.wait();
@@ -62,6 +64,7 @@ struct Run {
 /// Run `rqmd update` with `hook` as the collection's `update_command`, send
 /// `signal` to rqmd once the hook has written every pidfile, and report how
 /// rqmd exited and which hook pids were recorded.
+#[allow(unsafe_code)]
 fn signal_rqmd_during_hook(hook: &dyn Fn(&[PathBuf]) -> String, signal: i32) -> Run {
     let index_dir = TempDir::new().expect("tempdir");
     let scratch = TempDir::new().expect("tempdir");
