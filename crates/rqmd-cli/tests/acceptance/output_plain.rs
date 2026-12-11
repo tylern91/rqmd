@@ -82,9 +82,16 @@ fn has_bare_carriage_return(s: &str) -> bool {
 
 /// `status` prints styled headings and `collection add` redraws a progress
 /// line, so a terminal run of both exercises stdout and stderr escapes. The
-/// first run, with colours allowed, proves the terminal setup emits escapes at
-/// all; `None` means it could not, and the caller records a skip.
+/// control `status` run, with colours allowed, proves the terminal setup emits
+/// escapes at all; it runs after `collection add` because `status` on a missing
+/// index prints only an unstyled error. `None` means no escapes were seen, and
+/// the caller records a skip.
 fn terminal_run(index_dir: &Path, fx_path: &Path, env_args: &[&str]) -> Option<String> {
+    let add = on_terminal(
+        index_dir,
+        env_args,
+        &["collection", "add", fx_path.to_str().expect("utf-8 path")],
+    )?;
     let control = on_terminal(
         index_dir,
         &["-u", "NO_COLOR", "TERM=xterm-256color"],
@@ -94,11 +101,6 @@ fn terminal_run(index_dir: &Path, fx_path: &Path, env_args: &[&str]) -> Option<S
         eprintln!("skipped: no pseudo-terminal output with escapes available");
         return None;
     }
-    let add = on_terminal(
-        index_dir,
-        env_args,
-        &["collection", "add", fx_path.to_str().expect("utf-8 path")],
-    )?;
     let status = on_terminal(index_dir, env_args, &["status"])?;
     Some(format!("{add}{status}"))
 }
