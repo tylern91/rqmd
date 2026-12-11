@@ -180,6 +180,30 @@ answers while tool calls are saturated. A flood of connections can still fill th
 the header timeout reaps idle ones within 10 s. The limits bound what one peer can hold, they do
 not replace a network-level control.
 
+### Running in a container
+
+The release image ([INSTALL.md](INSTALL.md#container-image-mcp-http-server)) runs
+`rqmd mcp --http --host 0.0.0.0 --allow-non-loopback` as its default command: inside a
+container the server has to bind `0.0.0.0` for a published port to reach it. The opt-in is on
+the command line, not in an environment variable, so `docker inspect` shows it and one-shot
+`update`/`embed` containers do not inherit it. Overriding the command without
+`--allow-non-loopback` gets the refusal above.
+
+The Host allowlist inside the container is `localhost`, `127.0.0.1` and `0.0.0.0`. So:
+
+- Publish on loopback only (`-p 127.0.0.1:8181:8181`) and use `http://127.0.0.1:8181/mcp` or
+  `http://localhost:8181/mcp` from the Docker host. These work.
+- Another container addressing the server by its Compose service name (`Host: rqmd:8181`), or a
+  remote client using the Docker host's name or IP, gets `403 host not allowed`. The image is not
+  a shared network service.
+- Keep the published host port equal to the container port. To change it, change both:
+  `-e RQMD_MCP_PORT=9000 -p 127.0.0.1:9000:9000`. The `/mcp` Origin check names the container
+  port, so a client that sends `Origin` fails on a remapped port.
+
+`docker stop` sends SIGTERM to rqmd, which runs as PID 1 and shuts down cleanly. The image's
+`HEALTHCHECK` calls `/health`. The server starts the model prefetch at startup, so a fresh
+model volume begins downloading before the first `query`.
+
 ## Concurrency
 
 `search`, `get`, `multi_get` and `status` are served from a small pool of

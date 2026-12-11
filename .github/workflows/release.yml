@@ -403,6 +403,15 @@ jobs:
     needs: release
     if: needs.release.outputs.created == 'true'
     uses: ./.github/workflows/publish-assets.yml
+    # A called workflow gets no more than this grant. packages, id-token and
+    # attestations are for the container image jobs (push, keyless signing,
+    # provenance); publish-assets.yml gives them to those jobs only.
+    permissions:
+      contents: write
+      pull-requests: read
+      packages: write
+      id-token: write
+      attestations: write
     with:
       tag:       ${{ needs.release.outputs.version }}
       label:     ${{ needs.release.outputs.label }}

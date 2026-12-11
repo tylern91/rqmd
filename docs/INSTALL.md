@@ -89,6 +89,54 @@ This downloads the ONNX Runtime library at build time. The resulting binary
 supports CoreML (Apple Neural Engine on macOS), CUDA (NVIDIA GPU), and DirectML
 (Windows GPU) in addition to the CPU fallback.
 
+### Container image (MCP HTTP server)
+
+Each release publishes a multi-arch
+(`linux/amd64`, `linux/arm64`) image that runs `rqmd mcp --http`:
+`ghcr.io/tylern91/rqmd:vX.Y.Z` (also `X.Y` and `latest`). The image is signed
+keylessly with cosign and carries a build-provenance attestation:
+
+```sh
+cosign verify ghcr.io/tylern91/rqmd:vX.Y.Z \
+  --certificate-identity-regexp 'https://github.com/tylern91/rqmd/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/tylern91/rqmd:vX.Y.Z --repo tylern91/rqmd
+```
+
+To build it yourself from a checkout: `docker build -t rqmd .` (the same
+`--profile dist` build as the release tarball, on Debian trixie).
+
+The image ships no model weights. It reads three mounts:
+
+| Mount | Path in the container | Notes |
+|---|---|---|
+| Index | `/data/index` (`RQMD_INDEX_DIR`) | Read-write, even for a server that never re-indexes: it writes `mcp.pid` there. |
+| Model cache | `/data/models` (`HF_HOME`) | Models download here on first use (about 900 MB for embed and rerank). Keep the volume between runs. With `HF_HUB_OFFLINE=1` it can be read-only and pre-seeded. |
+| Documents | any fixed path, for example `/docs/notes` | Read-only. Index and serve with the same path: the index stores the absolute path it was given. |
+
+Index and embed with one-shot containers on the same volumes, then start the server:
+
+```sh
+docker volume create rqmd-index; docker volume create rqmd-models
+run() { docker run --rm -v rqmd-index:/data/index -v rqmd-models:/data/models \
+  -v "$HOME/notes:/docs/notes:ro" ghcr.io/tylern91/rqmd:vX.Y.Z "$@"; }
+run collection add /docs/notes
+run update
+run embed
+
+docker run -d --name rqmd -p 127.0.0.1:8181:8181 \
+  -v rqmd-index:/data/index -v rqmd-models:/data/models \
+  -v "$HOME/notes:/docs/notes:ro" ghcr.io/tylern91/rqmd:vX.Y.Z
+curl -fsS http://127.0.0.1:8181/health   # {"status":"ok"}
+```
+
+Point MCP clients at `http://127.0.0.1:8181/mcp`. Publish the port on loopback
+only (`-p 127.0.0.1:8181:8181`) and keep the host port equal to the container
+port; see [MCP.md](MCP.md#running-in-a-container) for why the image serves only
+loopback-published clients. The container runs as UID 10001; when you bind-mount
+host directories instead of volumes, make them writable for that UID or pass
+`--user "$(id -u):$(id -g)"`.
+
 ### Linux
 
 ```sh

@@ -158,6 +158,133 @@ jobs:
           TARBALL="${{ steps.pkg.outputs.tarball }}"
           gh release upload "$VERSION" "$TARBALL" "${TARBALL}.sha256" --clobber
 
+  image-guard:
+    name: Check image tag
+    # Images are pushed only for an existing vX.Y.Z tag; a manual dispatch with
+    # any other value stops here, before any build or push.
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ inputs.tag }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Require an existing vX.Y.Z tag
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '$VERSION' is not of the form vX.Y.Z"
+            exit 1
+          fi
+          if ! gh api "repos/$REPO/git/ref/tags/$VERSION" --silent; then
+            echo "::error::tag '$VERSION' does not exist in $REPO"
+            exit 1
+          fi
+
+  image-build:
+    name: Build and push image (${{ matrix.arch }})
+    needs: image-guard
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            arch: amd64
+          - os: ubuntu-26.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ inputs.tag }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build image
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rqmd"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build --pull -t "$image:$VERSION-$ARCH" .
+
+      - name: Assert image version matches tag
+        run: |
+          set -euo pipefail
+          want="${VERSION#v}"
+          got="$(docker run --rm "$IMAGE:$VERSION-$ARCH" --version | awk '{print $NF}')"
+          if [ "$got" != "$want" ]; then
+            echo "::error::image reports version '$got' but release tag is '$want'"
+            exit 1
+          fi
+
+      - name: Push per-arch image
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION-$ARCH"
+
+  image-publish:
+    name: Publish multi-arch image, sign and attest
+    needs: image-build
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ inputs.tag }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Create the multi-arch manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rqmd"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Move X.Y and latest only when this tag is the newest in its line, so
+          # a recovery run for an older tag never moves them backwards.
+          releases="$(gh api "repos/$REPO/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
+            | sed 's#^refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)"
+          minor="${VERSION%.*}"
+          tags=(-t "$image:$VERSION")
+          if [ "$(printf '%s\n' "$releases" | grep -F "$minor." | tail -1)" = "$VERSION" ]; then
+            tags+=(-t "$image:${minor#v}")
+          fi
+          if [ "$(printf '%s\n' "$releases" | tail -1)" = "$VERSION" ]; then
+            tags+=(-t "$image:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$image:$VERSION-amd64" "$image:$VERSION-arm64"
+          digest="$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)"
+          printf 'image=%s\ndigest=%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the manifest (keyless, GitHub OIDC)
+        env:
+          IMAGE: ${{ steps.manifest.outputs.image }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.manifest.outputs.image }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+
   finalize-notes:
     name: Inject asset digests into release notes
     needs: upload-assets
