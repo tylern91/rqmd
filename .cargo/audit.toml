@@ -8,6 +8,15 @@
 #
 # yanked-locked: pin-project-lite@0.2.17 | reason: no yank message; 0.2.19 fixes an unsoundness (project_replace and PinnedDrop accepted together, taiki-e/pin-project-lite#100) | move on/after: 2027-01-01 to 0.2.19 | tracked: #330
 
+# A yanked crate that is already in Cargo.lock only produces an audit warning, so
+# each one carries a line in this file, above the ignore list:
+#
+#   # yanked-locked: <crate>@<version> | reason: <why> | move on/after: <YYYY-MM-DD> | tracked: #<n>
+#
+# check-lock-soak.sh fails only a yanked crate that a PR adds or changes; the
+# locked ones are reviewed by hand (CONTRIBUTING.md, "Yanked crates already in
+# Cargo.lock"). Remove the line with the bump that replaces the crate.
+
 [advisories]
 ignore = [
     # paste 1.0.15 is unmaintained (RUSTSEC-2024-0436), a maintenance notice

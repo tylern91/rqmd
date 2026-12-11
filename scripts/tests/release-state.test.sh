@@ -26,11 +26,17 @@ export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 mkdir "$work/bin"
 cat > "$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-# Only `gh release view TAG` is stubbed.
+# Only `gh release view TAG` is stubbed. $STUB_GH_ERROR stands in for an API
+# failure other than a missing Release.
 [ "$1 $2" = "release view" ] || exit 2
+if [ -n "${STUB_GH_ERROR:-}" ]; then
+  echo "$STUB_GH_ERROR" >&2
+  exit 1
+fi
 for t in ${STUB_RELEASES:-}; do
   [ "$t" = "$3" ] && exit 0
 done
+echo "release not found" >&2
 exit 1
 EOF
 chmod +x "$work/bin/gh"
@@ -81,6 +87,10 @@ out="$(
   STUB_RELEASES='' bash "$script" state
 )"
 if [[ "$out" == $'tag=v0.1.0\nprev=\nstate=release-missing' ]]; then ok "first release has an empty prev"; else bad "first: $out"; fi
+
+# 6b. An API error is not a missing Release: fail closed.
+(cd "$work/first" && STUB_GH_ERROR='HTTP 502: Bad Gateway' bash "$script" state >/dev/null 2>&1) && failed_open=1 || failed_open=0
+if [ "$failed_open" -eq 0 ]; then ok "an API error fails closed"; else bad "an API error was read as a state"; fi
 
 # 7. notes: the tag message comes back, the signature does not.
 commit="$(git rev-parse HEAD)"
