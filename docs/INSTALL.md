@@ -98,7 +98,7 @@ keylessly with cosign and carries a build-provenance attestation:
 
 ```sh
 cosign verify ghcr.io/tylern91/rqmd:vX.Y.Z \
-  --certificate-identity-regexp 'https://github.com/tylern91/rqmd/' \
+  --certificate-identity-regexp '^https://github.com/tylern91/rqmd/\.github/workflows/publish-assets\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 gh attestation verify oci://ghcr.io/tylern91/rqmd:vX.Y.Z --repo tylern91/rqmd
 ```
@@ -111,7 +111,7 @@ The image ships no model weights. It reads three mounts:
 | Mount | Path in the container | Notes |
 |---|---|---|
 | Index | `/data/index` (`RQMD_INDEX_DIR`) | Read-write, even for a server that never re-indexes: it writes `mcp.pid` there. |
-| Model cache | `/data/models` (`HF_HOME`) | Models download here on first use (about 900 MB for embed and rerank). Keep the volume between runs. With `HF_HUB_OFFLINE=1` it can be read-only and pre-seeded. |
+| Model cache | `/data/models` (`HF_HOME`) | Models download here on first use (about 900 MB for embed and rerank). Keep the volume between runs. With `HF_HUB_OFFLINE=1` it can be pre-seeded instead (see [MODELS.md](MODELS.md)). |
 | Documents | any fixed path, for example `/docs/notes` | Read-only. Index and serve with the same path: the index stores the absolute path it was given. |
 
 Index and embed with one-shot containers on the same volumes, then start the server:

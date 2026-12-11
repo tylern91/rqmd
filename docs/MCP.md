@@ -186,8 +186,9 @@ The release image ([INSTALL.md](INSTALL.md#container-image-mcp-http-server)) run
 `rqmd mcp --http --host 0.0.0.0 --allow-non-loopback` as its default command: inside a
 container the server has to bind `0.0.0.0` for a published port to reach it. The opt-in is on
 the command line, not in an environment variable, so `docker inspect` shows it and one-shot
-`update`/`embed` containers do not inherit it. Overriding the command without
-`--allow-non-loopback` gets the refusal above.
+`update`/`embed` containers do not inherit it. Overriding the command with
+`--host 0.0.0.0` but without `--allow-non-loopback` gets the refusal above; `mcp --http` alone binds
+`127.0.0.1` inside the container and is not reachable through a published port.
 
 The Host allowlist inside the container is `localhost`, `127.0.0.1` and `0.0.0.0`. So:
 

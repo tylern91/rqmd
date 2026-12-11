@@ -25,6 +25,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && bash scripts/gen-third-party-licenses.sh /out/THIRD-PARTY-LICENSES.md
 
 FROM ${RUNTIME_IMAGE}
+LABEL org.opencontainers.image.source="https://github.com/tylern91/rqmd" \
+      org.opencontainers.image.licenses="MIT"
 RUN apt-get update -qq \
  && apt-get install -y --no-install-recommends ca-certificates curl libgomp1 \
  && rm -rf /var/lib/apt/lists/*
