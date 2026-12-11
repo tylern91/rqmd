@@ -661,6 +661,22 @@ impl Store {
         self.hnsw.size()
     }
 
+    /// The stored vector for `vid`. `hnsw` is private, so this is how
+    /// `rqmd vectors export` reads a vector out of the usearch file.
+    pub fn vector_for_vid(&self, vid: u64) -> Result<Vec<f32>> {
+        self.hnsw.get_vector(vid)
+    }
+
+    /// Add one embedding to the in-memory HNSW index and return its newly
+    /// allocated vid. The caller records the vid in `content_vectors` and
+    /// calls [`Self::flush`] first, in the order `rqmd embed` uses: the usearch
+    /// file is saved before any row that names the vid is committed.
+    pub fn add_vector(&mut self, embedding: &[f32]) -> Result<u64> {
+        let vid = self.hnsw.add(embedding).context("hnsw add")?;
+        self.hnsw_dirty = true;
+        Ok(vid)
+    }
+
     /// The HNSW allocator's current high-water-mark `next_vid`. `hnsw` is a private field,
     /// so this is the only way callers (`checkpoint` in `rqmd-cli`) can persist it to
     /// `store_config` as a durable floor — see [`NEXT_VID_CONFIG_KEY`].
@@ -2644,14 +2660,19 @@ pub fn embed_fingerprint_applies_ast(rel_path: &str) -> bool {
 }
 
 /// Hash identifying one chunk's text, independent of the document it sits in.
-fn chunk_text_hash(text: &str) -> String {
+pub fn chunk_text_hash(text: &str) -> String {
     hex::encode(&Sha256::digest(text.as_bytes())[..16])
 }
 
 /// What a stored vector was computed from, other than the chunking settings:
 /// the chunk text plus everything that shapes the embedding of that text. Two
 /// vectors with the same key are interchangeable.
-fn vector_key(backend_kind: &str, model: &str, context_size: usize, chunk_hash: &str) -> String {
+pub fn vector_key(
+    backend_kind: &str,
+    model: &str,
+    context_size: usize,
+    chunk_hash: &str,
+) -> String {
     let sig = format!(
         "backend:{backend_kind}\nmodel:{model}\ncontext_size:{context_size}\npassage_prefix:{}\nchunk:{chunk_hash}",
         rqmd_llm::EMBEDDINGGEMMA_PASSAGE_PREFIX

@@ -160,6 +160,9 @@ enum Commands {
     /// Context management
     #[command(subcommand)]
     Context(ContextCommand),
+    /// Move embedding vectors between indexes that hold the same documents
+    #[command(subcommand)]
+    Vectors(VectorsCommand),
     /// Create a project-local .rqmd/ index
     Init,
     /// Show index status and collections
@@ -323,6 +326,23 @@ pub enum McpAction {
         /// SIGKILL, but only after checking the process is the one recorded in the pidfile
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum VectorsCommand {
+    /// Write the current vectors of the indexed documents to a bundle file
+    Export {
+        /// Bundle file to create; it must not exist yet
+        file: std::path::PathBuf,
+        /// Export only the documents of this collection
+        #[arg(short = 'c', long)]
+        collection: Option<String>,
+    },
+    /// Merge the vectors of a bundle into this index, without loading a model
+    Import {
+        /// Bundle file written by `rqmd vectors export`
+        file: std::path::PathBuf,
     },
 }
 
@@ -556,6 +576,12 @@ fn run() -> Result<()> {
             store::project_root(index_source).as_deref(),
         ),
         Commands::Context(cmd) => commands::context::run(&index_dir, cmd),
+        Commands::Vectors(VectorsCommand::Export { file, collection }) => {
+            commands::vectors::run_export(&index_dir, &file, collection.as_deref())
+        }
+        Commands::Vectors(VectorsCommand::Import { file }) => {
+            commands::vectors::run_import(&index_dir, &file)
+        }
         Commands::Init => commands::index::run_init(),
         Commands::Status => {
             commands::index::run_status(&index_dir, store::project_root(index_source).as_deref())
