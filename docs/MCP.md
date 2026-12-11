@@ -170,7 +170,8 @@ These apply to every bind, loopback or not, and are fixed (no environment overri
 |---|---|---|
 | Open connections | 512 | A new connection over the cap is closed immediately. |
 | `/mcp` requests in progress | 64 | A request over the cap gets `503` with `Retry-After: 1`. A POST counts until its response stream ends; a GET event stream does not count. |
-| Time to send request headers | 10 s | The connection is closed. Applies to a new connection and to a kept-alive one waiting for its next request. |
+| Time to send request headers | 10 s | The connection is closed. Applies to a new connection (including one that has not yet sent enough bytes to tell HTTP/1.1 from the HTTP/2 preface) and to a kept-alive HTTP/1.1 one waiting for its next request. |
+| HTTP/2 keep-alive ping | every 30 s | A cleartext HTTP/2 connection whose peer stops answering pings is closed. An HTTP/2 client that answers pings can keep an idle connection open. |
 | Pause between request body chunks | 30 s | The request fails and its slot is released. |
 | Request body size | 4 MiB | `413`. |
 

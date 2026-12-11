@@ -458,11 +458,22 @@ async fn serve_router(
         let mut stop = stop_rx.clone();
         connections.spawn(async move {
             let _slot = slot;
+            // The auto builder reads the first bytes to pick HTTP/1 or HTTP/2
+            // before any hyper timer runs, so bound that phase here.
+            let detected =
+                tokio::time::timeout(limits.header_timeout, protocol_detectable(&stream)).await;
+            if !matches!(detected, Ok(true)) {
+                return;
+            }
             let mut builder = AutoBuilder::new(TokioExecutor::new());
             builder
                 .http1()
                 .timer(TokioTimer::new())
                 .header_read_timeout(limits.header_timeout);
+            builder
+                .http2()
+                .timer(TokioTimer::new())
+                .keep_alive_interval(Some(limits.body_idle_timeout));
             let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
             tokio::pin!(connection);
             tokio::select! {
@@ -475,6 +486,21 @@ async fn serve_router(
     let _ = stop_tx.send(true);
     while connections.join_next().await.is_some() {}
     Ok(())
+}
+
+/// Wait until the peeked bytes are enough to tell HTTP/1 from the HTTP/2
+/// preface, the same test the auto builder makes. Returns false when the
+/// client closes first.
+async fn protocol_detectable(stream: &tokio::net::TcpStream) -> bool {
+    const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    let mut buf = [0u8; 24];
+    loop {
+        match stream.peek(&mut buf).await {
+            Ok(0) | Err(_) => return false,
+            Ok(n) if n == PREFACE.len() || buf[..n] != PREFACE[..n] => return true,
+            Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
 }
 
 /// Wait for ctrl-c or SIGTERM so `serve_router` can shut down gracefully
@@ -1157,6 +1183,30 @@ mod tests {
                 .await
                 .expect("the server kept a half-sent request open")
                 .ok();
+        }
+
+        #[tokio::test]
+        async fn a_silent_or_half_preface_client_is_disconnected() {
+            let port = serve(
+                gated_router(Arc::new(Semaphore::new(0)), Arc::new(AtomicUsize::new(0))),
+                tight(),
+            )
+            .await;
+            let mut silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let mut half = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            half.write_all(b"PRI * HTTP/2.0\r\n").await.unwrap();
+
+            for client in [&mut silent, &mut half] {
+                let mut rest = Vec::new();
+                tokio::time::timeout(Duration::from_secs(3), client.read_to_end(&mut rest))
+                    .await
+                    .expect("the server kept a connection that never chose a protocol")
+                    .ok();
+            }
+            assert_eq!(
+                health_within(port, Duration::from_secs(1)).await,
+                StatusCode::OK
+            );
         }
 
         #[tokio::test]
