@@ -367,6 +367,26 @@ fn http_server_config(allowed_hosts: &[String], port: u16) -> StreamableHttpServ
     config
 }
 
+/// Margin added on top of the longest a `query` call can run.
+const SESSION_KEEP_ALIVE_MARGIN: Duration = Duration::from_secs(60);
+
+/// How long an HTTP session may sit without a request before rmcp ends it.
+/// A `query` can wait up to one tool timeout for the startup download and then
+/// run for another, so the session must outlast two of them, and never less
+/// than rmcp's own default.
+fn session_keep_alive(tool_timeout: Duration) -> Duration {
+    tool_timeout
+        .saturating_mul(2)
+        .saturating_add(SESSION_KEEP_ALIVE_MARGIN)
+        .max(rmcp::transport::streamable_http_server::session::local::SessionConfig::DEFAULT_KEEP_ALIVE)
+}
+
+fn session_manager(tool_timeout: Duration) -> LocalSessionManager {
+    let mut manager = LocalSessionManager::default();
+    manager.session_config.keep_alive = Some(session_keep_alive(tool_timeout));
+    manager
+}
+
 /// Run an MCP server over Streamable HTTP on the given host/port (blocks
 /// until the server is shut down).
 ///
@@ -424,15 +444,13 @@ async fn serve_http(
 ) -> Result<()> {
     let config = http_server_config(&allowed_hosts, port);
     let streams = config.cancellation_token.clone();
+    let sessions = session_manager(server.tool_timeout());
 
     let pid = std::process::id();
     let index_dir = server.index_dir().to_string_lossy().to_string();
 
-    let service: McpHttpService = StreamableHttpService::new(
-        move || Ok(server.clone()),
-        Arc::new(LocalSessionManager::default()),
-        config,
-    );
+    let service: McpHttpService =
+        StreamableHttpService::new(move || Ok(server.clone()), Arc::new(sessions), config);
 
     let activity = Arc::new(Activity::new());
     let idle = {
@@ -492,6 +510,23 @@ mod tests {
             Arc::new(Activity::new()),
         );
         (router, dir)
+    }
+
+    #[test]
+    fn session_keep_alive_outlasts_the_tool_timeout() {
+        let secs = Duration::from_secs;
+        // Default timeout: never below rmcp's 300 s.
+        assert_eq!(session_keep_alive(secs(120)), secs(300));
+        assert_eq!(session_keep_alive(secs(1)), secs(300));
+        // A raised timeout: two timeouts plus the margin.
+        assert_eq!(session_keep_alive(secs(1500)), secs(3060));
+        assert!(session_keep_alive(secs(1500)) > secs(1500));
+        assert_eq!(
+            session_manager(secs(1500)).session_config.keep_alive,
+            Some(secs(3060))
+        );
+        // No overflow on an absurd value.
+        assert!(session_keep_alive(Duration::MAX) >= secs(1500));
     }
 
     #[test]

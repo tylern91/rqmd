@@ -162,6 +162,17 @@ query). A model call already running is not interrupted, so a call can overrun b
 other tools are single index lookups and have no such bound. A refresh pass has its own bound of the
 same length (see [Refreshing before a search](#refreshing-before-a-search)).
 
+If the models are still downloading when the daemon is new (the download starts at server start), a
+`query` waits for it, but no longer than `RQMD_MCP_TOOL_TIMEOUT_SECS` counted from the start of the
+call. When the download outlasts that, the call returns a tool error, `Error loading inference
+backend: models are still downloading; retry shortly`, and the download keeps running in the
+background. A call made after it finishes works normally. Raise `RQMD_MCP_TOOL_TIMEOUT_SECS` to make
+the first `query` wait longer.
+
+An HTTP session that sends no request ends after an idle limit. The daemon sets it to twice
+`RQMD_MCP_TOOL_TIMEOUT_SECS` plus 60 s (a call can wait that long for the download and then run its
+query), and never below 300 s, so a long tool call is not cut by the session idle timeout.
+
 Once `query` has its fused results, the deadline no longer makes it fail: if it passes before
 reranking starts, or while candidates are being reranked, `query` returns the results in fusion
 order and ends the text with one `Note:` line saying they were not reranked. Pass
