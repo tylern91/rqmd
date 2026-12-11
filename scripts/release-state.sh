@@ -26,10 +26,16 @@ cmd_state() {
   if [ -n "$tag" ]; then
     prev="$(git tag | grep -E "$semver" | sort -V | grep -B1 -Fx "$tag" | head -n1 || true)"
     [ "$prev" = "$tag" ] && prev=""
-    if gh release view "$tag" >/dev/null 2>&1; then
+    # Only a definite "not found" means the Release is missing; any other
+    # failure (auth, network, rate limit) must not start a recovery.
+    local err=""
+    if err="$(gh release view "$tag" 2>&1 >/dev/null)"; then
       state="released"
-    else
+    elif grep -qi 'release not found' <<<"$err"; then
       state="release-missing"
+    else
+      echo "release-state: cannot tell whether $tag has a Release: $err" >&2
+      exit 1
     fi
   fi
   printf 'tag=%s\nprev=%s\nstate=%s\n' "$tag" "$prev" "$state"
