@@ -163,6 +163,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # The tagged commit, so the notes come from the CHANGELOG the tag was cut with.
+          ref: ${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
 
