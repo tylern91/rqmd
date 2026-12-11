@@ -1,0 +1,8 @@
+.git
+.github
+.claude
+target
+tgt*
+node_modules
+**/*.sqlite
+**/*.usearch
