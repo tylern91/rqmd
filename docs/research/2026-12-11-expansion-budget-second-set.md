@@ -2,7 +2,7 @@
 
 Closes [#333](https://github.com/tylern91/rqmd/issues/333). The [2026-12-10 note](2026-12-10-retrieval-variants-on-notes.md) found that a 64-token expansion budget (M2) scored a little better than the default 256 on 49 judged queries over notes, but a sign test could not separate the gain from chance (p about 0.29). #333 asked for a second judged set before any setting ships.
 
-**Decision: do not ship.** On the second set, budget 64 makes 6 queries better and 6 worse and lowers nDCG@10 and MRR@10. Budget 128 returns the same ranking as 256 for every query. Neither passes the bar in #333 (at least 8 better and at most 1 worse of 49, no aggregate metric lower, mean latency under +10%). `RQMD_EXPAND_MAX_TOKENS` stays research-only, on branch `research/m296-variants`.
+**Decision: do not ship.** On the second set, budget 64 makes 6 queries better and 6 worse and lowers nDCG@10 and MRR@10. Budget 128 returns the same ranking as 256 for every query. Neither passes the bar in #333 (at least 8 better and at most 1 worse of 49, no aggregate metric lower, mean latency under +10%). `RQMD_EXPAND_MAX_TOKENS` stays research-only, in [2026-12-10-retrieval-variants.patch](2026-12-10-retrieval-variants.patch).
 
 ## Judged set
 
@@ -13,7 +13,7 @@ Closes [#333](https://github.com/tylern91/rqmd/issues/333). The [2026-12-10 note
 
 ## Method
 
-The binary is built from `research/m296-variants` (commit 380ff39), where `RQMD_EXPAND_MAX_TOKENS` replaces the 256-token constant in `LlamaBackend::generate` and an unset variable keeps 256. Each configuration ran twice, interleaved (base, 64, 128, then again), on the same clone:
+The binary is built from 6e44e9d with [2026-12-10-retrieval-variants.patch](2026-12-10-retrieval-variants.patch) applied, where `RQMD_EXPAND_MAX_TOKENS` replaces the 256-token constant in `LlamaBackend::generate` and an unset variable keeps 256. Each configuration ran twice, interleaved (base, 64, 128, then again), on the same clone:
 
 ```
 RTK_DISABLED=1 RQMD_QUERY_CACHE=0 RQMD_INDEX_DIR=<index clone> [RQMD_EXPAND_MAX_TOKENS=<n>] \
@@ -48,4 +48,4 @@ Neither budget is shipped as a setting, and the default stays 256. A shorter bud
 
 ## Reproducing
 
-`git rev-list --count main..research/m296-variants` is 1: the variant commit 380ff39 still exists. Build it with `cargo build --release -p rqmd-cli --locked` in a worktree of that branch, clone an index with `cp -c`, write a judgement file in the JSONL format `rqmd eval` reads, and run the command above for each budget.
+Check out 6e44e9d in a worktree, `git apply` the patch, build with `cargo build --release -p rqmd-cli --locked`, clone an index with `cp -c`, write a judgement file in the JSONL format `rqmd eval` reads, and run the command above for each budget.
