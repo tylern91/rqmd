@@ -39,7 +39,7 @@ const EXPANSION_PROMPT_VERSION: &str = "expansion-1";
 
 /// Version of how the reranker is asked to score a pair. The template lives in
 /// `rqmd-llm`, so a change there must bump this.
-const RERANK_PROMPT_VERSION: &str = "rerank-1";
+const RERANK_PROMPT_VERSION: &str = "rerank-2";
 
 /// How long a cache read or write waits for another process's write.
 const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
