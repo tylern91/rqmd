@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-18
+
 ### Changed
 - The reranker now scores each pair inside the rerank template that ships in the Qwen3-Reranker GGUF (`tokenizer.chat_template.rerank`) instead of a bare `Query: …\nDocument: …` string, as upstream qmd does. Without the template the reranker is never asked the yes/no question its scoring head was trained on; the template adds about 70 tokens per pair. `rerank_score` values shift upward, so result order and blended `score` change; cached rerank scores from older versions are not reused. A rerank model without the template keeps the old prompt.
 - CI gate coverage: the ac-gate revert-evidence check now accepts a ledger row only when its `verified_sha` is a commit of the PR at which the changed test's body matches HEAD (`scripts/check-revert-evidence.sh`); `clippy` and `rustfmt` also run on every Linux leg, including the MSRV toolchain; `output_plain` `ac_2` and `ac_3` are reported as skipped (and fail the gate) instead of passed when no pseudo-terminal is available; the acceptance lint rejects `#[ignore]` tests and `.output()` tests that assert nothing; the llama.cpp bump gate's compare step refuses a run labelled like the reference or with a different `RQMD_FORCE_CPU` (running it stays manual); the workspace sets `unsafe_code = "deny"`, with a `#[allow(unsafe_code)]` on each function that needs unsafe. #316.
