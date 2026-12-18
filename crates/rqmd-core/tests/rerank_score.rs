@@ -109,7 +109,7 @@ fn rerank_score_leaves_the_blended_score_unchanged() {
     let mut store = store_with_docs(&dir);
     let hits = query(&mut store, false);
     let skipped = query(&mut store, true);
-    // blend = 0.7 * rerank + 0.25 * fusion; the fusion score is what skipping returns.
+    // The blend weighs rerank at 0.75 and fusion at 0.25; skipping returns the fusion score.
     for hit in &hits {
         let fusion = skipped
             .iter()

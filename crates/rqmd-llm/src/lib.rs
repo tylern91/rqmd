@@ -46,7 +46,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-// ── Default model repos (mirrors qmd's llm.ts defaults) ──────────────────────
+// ── Default model repos (embed and rerank match qmd's llm.ts; generate does not) ─
 //
 // Each repo is pinned to an explicit commit (not the mutable "main" branch)
 // and each file carries the SHA-256 that Hugging Face's own git-lfs tracking

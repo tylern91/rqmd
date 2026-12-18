@@ -75,9 +75,9 @@ To bump the model deliberately: read the new commit from `https://huggingface.co
 | Embeddings | LlamaCpp (default) | `ggml-org/embeddinggemma-300M-GGUF` | ~300 MB |
 | Reranking | LlamaCpp | `ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF` | ~600 MB |
 | Embeddings | ORT (`ort-backend` feature) | `BAAI/bge-base-en-v1.5` (ONNX) | ~440 MB |
-| Query expansion | LlamaCpp | `ggml-org/Qwen3-1.7B-GGUF` (`Qwen3-1.7B-Q8_0.gguf`) | ~1.7 GB |
+| Query expansion | LlamaCpp | `ggml-org/Qwen3-1.7B-GGUF` (`Qwen3-1.7B-Q8_0.gguf`) | ~2.2 GB |
 
-Models download automatically from HuggingFace on first use (~900 MB for embed + rerank; ~2.6 GB with query expansion) and are cached at `~/.cache/huggingface/hub/`. All three model repos are public — no token is required for a normal download.
+Models download automatically from HuggingFace on first use (~900 MB for embed + rerank; ~3.1 GB with query expansion) and are cached at `~/.cache/huggingface/hub/`. All three model repos are public — no token is required for a normal download.
 
 **Cache location.** Models live under `$HF_HUB_CACHE`, else `$HUGGINGFACE_HUB_CACHE`, else `$HF_HOME/hub/` when `HF_HOME` is set, else `$XDG_CACHE_HOME/huggingface/hub/` when `XDG_CACHE_HOME` is set, otherwise `~/.cache/huggingface/hub/` (hf-hub's `resolve_cache_dir`). `HF_HUB_CACHE` wins over `HUGGINGFACE_HUB_CACHE`, which wins over `HF_HOME`; when `HF_HUB_CACHE` or `HUGGINGFACE_HUB_CACHE` is set, it is the cache root itself, with no `hub/` appended. `rqmd doctor` prints the resolved cache root and whether each model is cached. To move the cache, set `HF_HOME` (or `HF_HUB_CACHE`) for every rqmd process, including the MCP daemon and any launchd or systemd unit. To pre-seed a machine or share one cache between users, copy or mount the `models--<org>--<repo>` directories into that `hub/` directory; models already present are used without a download. To free the space, delete those directories; the next run downloads them again.
 
