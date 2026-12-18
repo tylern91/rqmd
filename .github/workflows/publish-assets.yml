@@ -112,6 +112,14 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y cmake build-essential
 
+      - name: Point CMake at OpenSSL 3
+        if: runner.os == 'macOS'
+        # llama.cpp's vendored cpp-httplib cannot link Homebrew openssl@4: CMake finds
+        # libcrypto but defines no OpenSSL::SSL target. FindOpenSSL honours OPENSSL_ROOT_DIR.
+        run: |
+          brew list --versions openssl@3 >/dev/null || brew install openssl@3
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
