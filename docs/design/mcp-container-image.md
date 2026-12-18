@@ -48,11 +48,11 @@ One volume holding both index and models under `$HOME/.cache`: the index default
 
 Not baked. The image ships no model weights; models download into the `/data/models` volume on first use. The HTTP server already starts a background prefetch at startup without waiting for it (`crates/rqmd-mcp/src/lib.rs:387-388`, `crates/rqmd-mcp/src/prefetch.rs:60`, `:74-80`), so a fresh container begins the download before the first query. Air-gapped users pre-seed the volume by copying the `models--<org>--<repo>` directories into `/data/models/hub/` and set `HF_HUB_OFFLINE=1`, which makes a missing model an error naming the file instead of a request (`docs/MODELS.md:82`, `docs/MODELS.md:84`).
 
-Cost of this choice: a cold start on an empty model volume downloads about 900 MB for embed and rerank, about 2.6 GB with query expansion (`docs/MODELS.md:80`). `search`, `get` and `status` are index lookups (`docs/MCP.md:147-148`); `query` needs the embedding and rerank models, so it is the call that pays for an unfinished download. Later starts with the volume kept pay nothing.
+Cost of this choice: a cold start on an empty model volume downloads about 900 MB for embed and rerank, about 3.1 GB with query expansion (`docs/MODELS.md:80`). `search`, `get` and `status` are index lookups (`docs/MCP.md:147-148`); `query` needs the embedding and rerank models, so it is the call that pays for an unfinished download. Later starts with the volume kept pay nothing.
 
 ### Rejected alternative
 
-Baking the models: the image grows from the section 1 budget to roughly 1 GB (embed + rerank) or roughly 2.6 GB (with expansion) per architecture, pushed again on every release even when the model pins did not change, and pulled in full by users who only run `search`. It also redistributes third-party weights from the project's registry, which needs a licence check this note cannot do (Open questions). A separate, optional `-models` tag is possible later without changing the base design.
+Baking the models: the image grows from the section 1 budget to roughly 1 GB (embed + rerank) or roughly 3.1 GB (with expansion) per architecture, pushed again on every release even when the model pins did not change, and pulled in full by users who only run `search`. It also redistributes third-party weights from the project's registry, which needs a licence check this note cannot do (Open questions). A separate, optional `-models` tag is possible later without changing the base design.
 
 ## 4. `update` and `embed` as one-shot containers
 
