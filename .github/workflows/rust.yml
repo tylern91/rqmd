@@ -125,15 +125,18 @@ jobs:
 
       - name: Point CMake at OpenSSL 3
         # llama.cpp's vendored cpp-httplib cannot link Homebrew openssl@4: CMake finds
-        # libcrypto but defines no OpenSSL::SSL target. FindOpenSSL honours OPENSSL_ROOT_DIR.
+        # libcrypto but defines no OpenSSL::SSL target. Point both FindOpenSSL and pkg-config at 3.x;
+        # the cache key changed with this so no CMakeCache.txt keeps the 4.x paths.
         run: |
           brew list --versions openssl@3 >/dev/null || brew install openssl@3
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          prefix="$(brew --prefix openssl@3)"
+          echo "OPENSSL_ROOT_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: macos-arm64-${{ matrix.feature-set }}
+          key: macos-arm64-ossl3-${{ matrix.feature-set }}
           cache-on-failure: true
           # PRs restore the cache but only main saves it (PR caches filled the repo's 10 GB cap).
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -267,15 +270,18 @@ jobs:
 
       - name: Point CMake at OpenSSL 3
         # llama.cpp's vendored cpp-httplib cannot link Homebrew openssl@4: CMake finds
-        # libcrypto but defines no OpenSSL::SSL target. FindOpenSSL honours OPENSSL_ROOT_DIR.
+        # libcrypto but defines no OpenSSL::SSL target. Point both FindOpenSSL and pkg-config at 3.x;
+        # the cache key changed with this so no CMakeCache.txt keeps the 4.x paths.
         run: |
           brew list --versions openssl@3 >/dev/null || brew install openssl@3
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          prefix="$(brew --prefix openssl@3)"
+          echo "OPENSSL_ROOT_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: macos-arm64-full
+          key: macos-arm64-ossl3-full
           cache-on-failure: true
           # Only main saves the cache; other refs restore it (the repo cache is over its 10 GB cap).
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -303,15 +309,18 @@ jobs:
 
       - name: Point CMake at OpenSSL 3
         # llama.cpp's vendored cpp-httplib cannot link Homebrew openssl@4: CMake finds
-        # libcrypto but defines no OpenSSL::SSL target. FindOpenSSL honours OPENSSL_ROOT_DIR.
+        # libcrypto but defines no OpenSSL::SSL target. Point both FindOpenSSL and pkg-config at 3.x;
+        # the cache key changed with this so no CMakeCache.txt keeps the 4.x paths.
         run: |
           brew list --versions openssl@3 >/dev/null || brew install openssl@3
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          prefix="$(brew --prefix openssl@3)"
+          echo "OPENSSL_ROOT_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: macos-arm64-dist
+          key: macos-arm64-ossl3-dist
           cache-on-failure: true
           # PRs restore the cache but only main saves it (PR caches filled the repo's 10 GB cap).
           save-if: ${{ github.ref == 'refs/heads/main' }}
