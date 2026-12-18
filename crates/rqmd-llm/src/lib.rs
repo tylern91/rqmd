@@ -114,6 +114,52 @@ const EMBED_CONTEXT_SIZE: usize = 2048;
 /// BOS/EOS overhead margin, matching qmd (src/llm.ts:1291 `maxTokens - 4`).
 const EMBED_TOKEN_MARGIN: usize = 4;
 
+/// GGUF key of the reranker's own prompt template (Qwen3-Reranker ships one).
+const RERANK_TEMPLATE_KEY: &str = "tokenizer.chat_template.rerank";
+
+/// A rerank template split around its `{query}` and `{document}` placeholders.
+/// A trailing space before a placeholder moves onto the user text, so BPE
+/// merges it into the first word as it would when tokenizing the whole string.
+#[derive(Debug, PartialEq)]
+struct RerankTemplate {
+    head: String,
+    query_lead: &'static str,
+    mid: String,
+    doc_lead: &'static str,
+    tail: String,
+}
+
+impl RerankTemplate {
+    /// `None` unless `{query}` appears once, before `{document}`.
+    fn parse(template: &str) -> Option<Self> {
+        let (head, rest) = template.split_once("{query}")?;
+        let (mid, tail) = rest.split_once("{document}")?;
+        if head.contains("{document}")
+            || mid.contains("{query}")
+            || tail.contains("{query}")
+            || tail.contains("{document}")
+        {
+            return None;
+        }
+        let (head, query_lead) = split_trailing_space(head);
+        let (mid, doc_lead) = split_trailing_space(mid);
+        Some(Self {
+            head: head.to_string(),
+            query_lead,
+            mid: mid.to_string(),
+            doc_lead,
+            tail: tail.to_string(),
+        })
+    }
+}
+
+fn split_trailing_space(s: &str) -> (&str, &'static str) {
+    match s.strip_suffix(' ') {
+        Some(rest) => (rest, " "),
+        None => (s, ""),
+    }
+}
+
 /// EmbeddingGemma's documented query-side prompt template.
 pub const EMBEDDINGGEMMA_QUERY_PREFIX: &str = "task: search result | query: ";
 /// EmbeddingGemma's documented passage-side prompt template, using the documented
@@ -1180,6 +1226,16 @@ impl InferenceBackend for LlamaCppBackend {
         expired: &dyn Fn() -> bool,
     ) -> Result<Option<Vec<f32>>> {
         self.ensure_rerank()?;
+        // meta_val_str, not chat_template(Some("rerank")): in llama-cpp-2 0.1.160 the
+        // latter drops the name CString before llama.cpp reads it, so the lookup misses.
+        let template = self
+            .rerank_model_ref()?
+            .meta_val_str(RERANK_TEMPLATE_KEY)
+            .ok()
+            .and_then(|t| RerankTemplate::parse(&t));
+        if template.is_none() {
+            tracing::debug!("rerank model has no usable rerank template; using the raw prompt");
+        }
         let mut scores = Vec::with_capacity(docs.len());
         for doc in docs {
             if expired() {
@@ -1191,14 +1247,45 @@ impl InferenceBackend for LlamaCppBackend {
                 .rerank_model_ref()?
                 .new_context(&self._backend, self.rerank_ctx_params.clone())
                 .context("rerank context")?;
-            let input = format!("Query: {query}\nDocument: {doc}");
-            let mut tokens =
-                self.rerank_model_ref()?
-                    .vocab()
-                    .tokenize(input.as_bytes(), true, true);
             // Guard: ctx.decode() also aborts on n_ubatch < n_tokens.
             // Truncate to the rerank context window with the same BOS/EOS margin.
             let rerank_limit = self.rerank_n_ctx.saturating_sub(EMBED_TOKEN_MARGIN);
+            let vocab = self.rerank_model_ref()?.vocab();
+            let mut tokens = match &template {
+                Some(parts) => {
+                    // The document is cut first so the scoring suffix always survives.
+                    let mut tokens = vocab.tokenize(parts.head.as_bytes(), false, true);
+                    let mid = vocab.tokenize(parts.mid.as_bytes(), false, true);
+                    let tail = vocab.tokenize(parts.tail.as_bytes(), false, true);
+                    // User text is never parsed for special tokens, so a query or
+                    // document cannot close the chat turn early.
+                    let mut query_tokens = vocab.tokenize(
+                        format!("{}{query}", parts.query_lead).as_bytes(),
+                        false,
+                        false,
+                    );
+                    // An overlong query may take at most half of what the template
+                    // leaves, so the document and the scoring suffix still fit.
+                    let fixed = tokens.len() + mid.len() + tail.len();
+                    query_tokens.truncate(rerank_limit.saturating_sub(fixed) / 2);
+                    tokens.extend(query_tokens);
+                    tokens.extend(mid);
+                    let mut doc_tokens =
+                        vocab.tokenize(format!("{}{doc}", parts.doc_lead).as_bytes(), false, false);
+                    doc_tokens.truncate(
+                        rerank_limit
+                            .saturating_sub(tokens.len())
+                            .saturating_sub(tail.len()),
+                    );
+                    tokens.extend(doc_tokens);
+                    tokens.extend(tail);
+                    tokens
+                }
+                None => {
+                    let input = format!("Query: {query}\nDocument: {doc}");
+                    vocab.tokenize(input.as_bytes(), true, true)
+                }
+            };
             if tokens.len() > rerank_limit {
                 tracing::debug!(
                     tokens = tokens.len(),
@@ -1545,6 +1632,30 @@ mod tests {
         fn generate_model_name(&self) -> &str {
             "counting"
         }
+    }
+
+    #[test]
+    fn rerank_template_splits_around_placeholders() {
+        let t = RerankTemplate::parse("<s>Q: {query}\nD: {document}</s>\n").unwrap();
+        assert_eq!(
+            t,
+            RerankTemplate {
+                head: "<s>Q:".into(),
+                query_lead: " ",
+                mid: "\nD:".into(),
+                doc_lead: " ",
+                tail: "</s>\n".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn rerank_template_rejects_missing_or_reordered_placeholders() {
+        assert!(RerankTemplate::parse("Q: {query}").is_none());
+        assert!(RerankTemplate::parse("D: {document}").is_none());
+        assert!(RerankTemplate::parse("D: {document} Q: {query}").is_none());
+        assert!(RerankTemplate::parse("{query} {document} {query}").is_none());
+        assert!(RerankTemplate::parse("{query} {document} {document}").is_none());
     }
 
     #[test]

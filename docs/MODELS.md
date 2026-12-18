@@ -103,8 +103,14 @@ side doesn't break the pipeline, but it does mean queries and documents
 embed into slightly different regions of the vector space than the model
 intends, degrading retrieval quality.
 
-**Reranking**: the cross-encoder scores a query/document pair using the
-template `"Query: {query}\nDocument: {doc}"`. As noted in
+**Reranking**: the cross-encoder scores a query/document pair inside the
+model's own rerank template, read from the GGUF key
+`tokenizer.chat_template.rerank` (a ChatML prompt that asks for a yes/no
+judgement, as the upstream qmd and node-llama-cpp use). The document is
+truncated before it is wrapped, so the scoring suffix always fits, and the
+query and document are tokenized without special-token parsing. A rerank
+model without that key, or whose template lacks `{query}` before
+`{document}`, falls back to `"Query: {query}\nDocument: {doc}"`. As noted in
 [Score interpretation](ARCHITECTURE.md#score-interpretation), these scores are not
 normalized across pairs — they're only meaningful as a relative ordering
 within one rerank call, which is why they're blended with, rather than
